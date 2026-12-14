@@ -1,13 +1,10 @@
 //! Smarter AI: computer players use their spells and sappers better. `model` (the decisions), `lobby`
-//! (whether every player has the same build) and `logfiles` are pure and tested everywhere; the game-facing layer is 32-bit
+//! (whether every player has the same build) are pure and tested everywhere; the game-facing layer is 32-bit
 //! Windows only, like the game.
 
 pub mod lobby;
-pub mod logfiles;
 pub mod model;
 
-#[cfg(target_arch = "x86")]
-mod debuglog;
 #[cfg(target_arch = "x86")]
 mod plugin;
 

@@ -27,7 +27,6 @@ use std::time::Instant;
 
 use w2r_abi::*;
 
-use crate::debuglog;
 use crate::lobby::{self, Lobby, To};
 use crate::model::{self, Laid, Match, Note, Unit};
 
@@ -43,7 +42,6 @@ type OrderSetFn = unsafe extern "C" fn(*mut u8, u32);
 
 /// The map extension that switches the plugin on in an Arcade game.
 const EXTENSION: &str = "smarter-ai";
-const KEY_DEBUG_LOG: &str = "debug_log";
 
 const UNIT_SIZE: usize = 0x98;
 const UNIT_X: usize = 0x18;
@@ -112,7 +110,6 @@ static ORIGINAL_POST: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_PASS: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_CREATE: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_FRAME: AtomicUsize = AtomicUsize::new(0);
-static CONFIRM_CLEAN: AtomicBool = AtomicBool::new(false);
 
 /// The decision for this match: not made yet, off or on. Made when the match first needs it and
 /// kept until the next match starts: a player whose own game is over may still be watching, and
@@ -207,14 +204,9 @@ fn s(text: &str) -> W2rStr {
     W2rStr { ptr: text.as_ptr().cast(), len: text.len() as u32 }
 }
 
-/// Debug lines go to the plugin's own log file while it is on, and nowhere otherwise; the rest go
-/// to the loader's log.
+/// Every line goes to the loader's log, as other plugins' do; the loader decides which levels show.
 fn log(level: u32, msg: &str) {
-    if level == W2R_LOG_DEBUG {
-        if debuglog::on() {
-            debuglog::write(msg);
-        }
-    } else if let Some(h) = host() {
+    if let Some(h) = host() {
         unsafe { (h.log)(h.token, level, s(msg)) };
     }
 }
@@ -404,9 +396,7 @@ impl Game {
 
     fn note(&self, what: usize, line: impl Fn() -> String) {
         DONE[what].fetch_add(1, Ordering::Relaxed);
-        if debuglog::on() {
-            log(W2R_LOG_DEBUG, &format!("cycle {}: {}", unsafe { self.cycle.read() }, line()));
-        }
+        log(W2R_LOG_DEBUG, &format!("cycle {}: {}", unsafe { self.cycle.read() }, line()));
     }
 
     /// The array index of a unit the game handed over.
@@ -1012,16 +1002,6 @@ fn remove_hooks() {
     }
 }
 
-fn set_debug_log(on: bool, changed: bool) {
-    debuglog::set(on);
-    if on {
-        debuglog::write(&format!("--- Smarter AI {} debug log on", env!("CARGO_PKG_VERSION")));
-        log(W2R_LOG_INFO, &format!("debug log on: {}{}", debuglog::SHOWN, debuglog::launch_file()));
-    } else if changed {
-        log(W2R_LOG_INFO, &format!("debug log off ({})", debuglog::SHOWN));
-    }
-}
-
 /// Asks the loader whether the extension is in force; a loader without the question means no.
 fn ask_extension(h: &W2rHost) -> bool {
     let mut active = 0i64;
@@ -1033,11 +1013,6 @@ fn ask_extension(h: &W2rHost) -> bool {
 unsafe extern "C" fn on_load(host: *const W2rHost) -> W2rStatus {
     HOST.store(host.cast_mut(), Ordering::Release);
     let Some(h) = self::host() else { return W2R_E_STATE };
-    debuglog::start_launch();
-    // On unless switched off on the card.
-    let mut on = 1i64;
-    let known = unsafe { (h.settings_get_i64)(h.token, s(KEY_DEBUG_LOG), &mut on) } == W2R_OK;
-    set_debug_log(!known || on != 0, false);
     match resolve() {
         Ok(g) => drop(GAME.set(g)),
         Err(name) => {
@@ -1119,7 +1094,6 @@ unsafe extern "C" fn on_event(event: *const W2rEvent) {
         }
         W2R_EVT_MATCH_START => {
             summary();
-            debuglog::match_start();
             if let Some(h) = host() {
                 EXTENSION_ON.store(ask_extension(h), Ordering::Release);
             }
@@ -1131,7 +1105,6 @@ unsafe extern "C" fn on_event(event: *const W2rEvent) {
         }
         W2R_EVT_MATCH_END => {
             summary();
-            debuglog::match_end();
         }
         W2R_EVT_LOBBY_ENTER => news(News::Enter),
         W2R_EVT_LOBBY_LEAVE => news(News::Leave),
@@ -1163,32 +1136,8 @@ unsafe extern "C" fn on_ui(ui: *const W2rUi) {
         line("On by itself in the campaign and Custom Scenario, and in an Arcade game with");
         line("the Smarter AI extension when every player has this same build of the plugin.");
         line("Off in every other game.");
-        line("Ported from Mistral's AI fix for War2Combat.");
-        let mut on = i32::from(debuglog::on());
-        if unsafe { (ui.checkbox)(ui.ctx, s("Debug Log"), &mut on) } != 0
-            && let Some(h) = host()
-        {
-            unsafe { (h.settings_set_i64)(h.token, s(KEY_DEBUG_LOG), i64::from(on != 0)) };
-            set_debug_log(on != 0, true);
-        }
-        line(&format!("On: what the plugin does is written to {}.", debuglog::SHOWN));
-        let (n, size) = debuglog::match_logs();
-        let what = format!("{n} match log{} ({:.1} MB)", if n == 1 { "" } else { "s" }, size as f64 / 1_048_576.0);
-        if !CONFIRM_CLEAN.load(Ordering::Acquire) {
-            if unsafe { (ui.button)(ui.ctx, s("Clean up match logs")) } != 0 && n > 0 {
-                CONFIRM_CLEAN.store(true, Ordering::Release);
-            }
-            line(&format!("{what}."));
-        } else {
-            line(&format!("Delete {what}? This cannot be undone."));
-            if unsafe { (ui.button)(ui.ctx, s("Yes, delete them")) } != 0 {
-                CONFIRM_CLEAN.store(false, Ordering::Release);
-                debuglog::clean_up_match_logs();
-            }
-            if unsafe { (ui.button)(ui.ctx, s("No, keep them")) } != 0 {
-                CONFIRM_CLEAN.store(false, Ordering::Release);
-            }
-        }
+        line("Ported from Ed Gorod (Mistral)'s AI fix for War2Combat.");
+
     }));
 }
 

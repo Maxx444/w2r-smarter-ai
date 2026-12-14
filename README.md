@@ -6,9 +6,9 @@
 A W2R Mod Loader plugin that makes Warcraft II's computer players use their casters,
 sappers and warships better.
 
-**Credit:** Ported from Mistral's AI fix for War2Combat (`AI_fix.w2p`), the
-`ai_fix_plugin` function in [War2Mod](https://github.com/Mistral-war2ru/War2Mod). The code here is
-new, written for Remastered and the mod loader; the ideas and rules are Mistral's.
+**Credit:** Ed Gorod (Mistral), author of the AI fix for War2Combat (`AI_fix.w2p`), the
+`ai_fix_plugin` function in [War2Mod](https://github.com/Mistral-war2ru/War2Mod). Ported to Remastered and the
+mod loader by Maxx444. The code here is new, written for Remastered and the loader; the ideas and rules are Mistral's.
 
 - **Death knights raise dead** when bodies lie within 8 tiles and they have no better spell to cast.
 - **Ogre-mages lay runes** under the nearest ground enemy within 14 tiles, away from their own side
@@ -85,10 +85,11 @@ same build of the plugin to play back right. With one human player the plugin is
 each machine that played keeps a note of whether it was on (`arcade-games.txt` in the plugin's data
 folder); on any other machine it is taken to have been on.
 
-## Debug log
+## Log
 
-The plugin's card in the plugin manager has a **Debug Log** checkbox, off by default. On, what the
-plugin does is written to `w2r\logs\w2r-smarter-ai\`. Useful when reporting a problem.
+What the plugin does is written to the loader's log, `w2r\logs\w2r.log`, with the other plugins' lines.
+Its detailed lines are at debug level, so they show only when the loader's log is set to debug. Useful when
+reporting a problem.
 
 ## Capabilities
 
