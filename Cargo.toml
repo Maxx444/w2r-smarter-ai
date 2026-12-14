@@ -1,0 +1,24 @@
+[package]
+name = "w2r-smarter-ai"
+version = "0.3.1"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+license = "MIT"
+description = "Experimental: computer players use their casters, sappers and warships better"
+
+[lib]
+name = "w2r_smarter_ai"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# Pinned to a commit of the public SDK so a build never changes under us.
+w2r-abi = { git = "https://github.com/hastinbe/w2r-sdk", rev = "fc3f64d976999d15df94566878bcac8647b9fb5a" }
+
+[dev-dependencies]
+# The same manifest rules the mod loader's manager applies.
+w2r-formats = { git = "https://github.com/hastinbe/w2r-sdk", rev = "fc3f64d976999d15df94566878bcac8647b9fb5a" }
+
+[lints.clippy]
+# Detours are called by the game; the ABI header documents the contract.
+missing_safety_doc = "allow"
