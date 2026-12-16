@@ -2,7 +2,7 @@
 
 What Mistral's `AI_fix.w2p` for War2Combat does, where each part sits in Warcraft II Remastered, and
 what became of it here. Written 2026-12-14 for game build 1.0.2.3110 (base 0x400000) and loader core
-2.254.0. Everything was read from the code of the two games; **nothing has been tested in the game.**
+2.254.0. Everything was read from the code of the two games; the port has since been tried in the game and works.
 
 Short addresses (like `425b14`) are War2Combat's and mark the place the plugin hooks or patches. `0x4...`
 addresses in the Remastered column are Remastered's. Spell names in brackets are inferred from order

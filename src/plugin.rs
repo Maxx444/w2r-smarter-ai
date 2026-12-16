@@ -1130,7 +1130,7 @@ unsafe extern "C" fn on_ui(ui: *const W2rUi) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
         let Some(ui) = (unsafe { ui.as_ref() }) else { return };
         let line = |t: &str| unsafe { (ui.label)(ui.ctx, s(t)) };
-        line("EXPERIMENTAL: not tested in the game yet.");
+        line("EXPERIMENTAL: expect rough edges.");
         line("Computer casters use their spells better and join attacks with the sappers,");
         line("and sappers blow up next to enemies.");
         line("On by itself in the campaign and Custom Scenario, and in an Arcade game with");
