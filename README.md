@@ -1,4 +1,4 @@
-# Smarter AI 0.4.0 (EXPERIMENTAL)
+# Smarter AI 0.4.1 (EXPERIMENTAL)
 
 > **EXPERIMENTAL.** It has been tried in the game and works, but it has had little testing. Expect rough
 > edges, and do not rely on it in games you care about.
@@ -35,29 +35,17 @@ computer nothing. It changes no game file.
 
 ## Install
 
-You need Warcraft II Remastered 1.0.2.3110 and the
-[W2R Mod Loader](https://github.com/hastinbe/w2r-mod-loader-releases), core 2.254.0 or newer. The plugin
-is not in the plugin index. Both files are on the
-[releases page](https://github.com/Maxx444/w2r-smarter-ai/releases).
+You need Warcraft II Remastered 1.0.2.3117 and the
+[W2R Mod Loader](https://github.com/hastinbe/w2r-mod-loader-releases), core 2.254.0 or newer.
 
-**The plugin** (all you need for the campaign and Custom Scenario):
+**The plugin** (all you need for the campaign and Custom Scenario): in the W2R Mod Loader app, find
+**Smarter AI** in the plugin list and install it, approve what it asks for (`game.read`, `hooks.raw` and
+`net.send`, see Capabilities), then start the game. It is not installed for you. The plugin is listed behind
+the gear next to "N plugins loaded" on the title screen.
 
-1. Close the game. Download `w2r-smarter-ai-0.4.0.zip` and do not unpack it.
-2. In the W2R Mod Loader app, under Settings, turn on **Allow native plugins (DLLs) from files**.
-3. On the Installed tab, choose **Install from file...** and pick the zip (or drop it on the window).
-4. Approve what it asks for: `game.read`, `hooks.raw` and `net.send` (see Capabilities).
-5. Start the game. The plugin is listed behind the gear next to "N plugins loaded" on the title screen.
-
-Or on the command line:
-
-```
-w2r-loader allow-native-files on
-w2r-loader install-file w2r-smarter-ai-0.4.0.zip
-```
-
-**The extension** (only for Arcade games): put `smarter-ai-0.4.0.w2rx` in
-`Saved Games\Warcraft2Remastered\w2r\extensions\` and attach it to the game you host. Every human
-player needs the plugin from the same zip; a copy you build yourself counts as another build.
+**The extension** (only for Arcade games): the host picks **Smarter AI** in the game's Extensions view
+(Catalog tab); guests download it automatically. Every human player needs the plugin at the same version,
+or it stays off for everyone.
 
 **To remove it:** turn it off or remove it on the Installed tab, or `w2r-loader remove w2r-smarter-ai`.
 
@@ -72,7 +60,7 @@ player needs the plugin from the same zip; a copy you build yourself counts as a
 | A recording of an Arcade game with the extension | as it was in the game, see below |
 | Any other recording | off |
 
-The extension (`smarter-ai-0.4.0.w2rx`) is only the switch. It cannot work without the plugin, and
+The extension (`smarter-ai-0.4.1.w2rx`) is only the switch. It cannot work without the plugin, and
 says so in its manifest.
 
 **How the lobby is checked.** Every plugin tells the lobby's host a fingerprint of its own DLL, and

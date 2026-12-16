@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "id": "smarter-ai",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "name": "Smarter AI",
   "description": "EXPERIMENTAL. Turns the Smarter AI plugin on for this Arcade game. Every player needs the same version of the plugin; otherwise it stays off.",
   "author": "Maxx444",
