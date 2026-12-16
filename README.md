@@ -1,4 +1,4 @@
-# Smarter AI 0.4.1 (EXPERIMENTAL)
+# Smarter AI 0.4.2 (EXPERIMENTAL)
 
 > **EXPERIMENTAL.** It has been tried in the game and works, but it has had little testing. Expect rough
 > edges, and do not rely on it in games you care about.
@@ -60,7 +60,7 @@ or it stays off for everyone.
 | A recording of an Arcade game with the extension | as it was in the game, see below |
 | Any other recording | off |
 
-The extension (`smarter-ai-0.4.1.w2rx`) is only the switch. It cannot work without the plugin, and
+The extension (`smarter-ai-0.4.2.w2rx`) is only the switch. It cannot work without the plugin, and
 says so in its manifest.
 
 **How the lobby is checked.** Every plugin tells the lobby's host a fingerprint of its own DLL, and
