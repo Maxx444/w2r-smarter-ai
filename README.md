@@ -1,7 +1,8 @@
-# Smarter AI 0.4.2 (EXPERIMENTAL)
+# Smarter AI 0.5.0 (EXPERIMENTAL)
 
-> **EXPERIMENTAL.** It has been tried in the game and works, but it has had little testing. Expect rough
-> edges, and do not rely on it in games you care about.
+> **EXPERIMENTAL.** 0.4.2 has been tried in the game and works, but it has had little testing. The rules
+> new in 0.5.0 (marked *new*) have not been tried in the game yet. Expect rough edges, and do not rely on
+> it in games you care about.
 
 A W2R Mod Loader plugin that makes Warcraft II's computer players use their casters,
 sappers and warships better.
@@ -10,20 +11,26 @@ sappers and warships better.
 `ai_fix_plugin` function in [War2Mod](https://github.com/Mistral-war2ru/War2Mod). Ported to Remastered and the
 mod loader by Maxx444. The code here is new, written for Remastered and the loader; the ideas and rules are Mistral's.
 
-- **Death knights raise dead** when bodies lie within 8 tiles and they have no better spell to cast.
+- **Death knights raise dead** when bodies lie within 8 tiles and they have no better spell to cast,
+  *new:* until their player has 10 skeletons (those on the map from the start do not count).
 - **Ogre-mages lay runes** under the nearest ground enemy within 14 tiles, away from their own side
   and from runes laid lately.
 - **Sappers and demolition squads blow up** when they touch an enemy, unless a friend is beside them.
-- **Idle mages and death knights, and sappers, go along** when their player sends a land attack.
+  *New:* they go after the nearest enemy on the ground or building within 12 tiles that has none of
+  their own side beside it, and stop when the unit they were sent at dies, instead of blowing up where it was.
+- **Mages and death knights, and sappers, go along** when their player sends a land attack.
+  *New:* a caster goes when it can be seen and has 200 mana, even with an enemy near; before, it had to
+  be idle with no enemy within 30 tiles.
 - **Mages throw fireballs** (order 0x2b) at the nearest enemy within 15 tiles that is not a building.
   The game waits until one of its own units is near the enemy, or the mage is badly hurt.
 - **Mages hide mages and death knights** (order 0x2d) near them, when there is no enemy to turn
-  into a critter or to throw a fireball at. The game only does this for a mage that is attacking. A hidden mage
+  into a critter or to throw a fireball at. *New:* first an attacking one with 150 mana within 12 tiles.
+  The game only does this for a mage that is attacking. A hidden mage
   casts nothing but its area spell, on workers and town halls.
 - **Mages use their area spell** (order 0x2f) as soon as they have the mana for it; the game waits
   for three times as much. On buildings they, and death knights with theirs (0x38), no longer hold
   back when their own side is near.
-- **Casters keep their mana** while no enemy is within 30 tiles.
+- **Casters keep their mana** while no enemy is within 24 tiles (*new:* was 30).
 - **Casters a computer trains** start with 125 mana.
 - **New land units stay where they appear** until they are sent to attack, instead of walking to the
   edge of the base. Units that are on the map from the start are left alone.
@@ -60,7 +67,7 @@ or it stays off for everyone.
 | A recording of an Arcade game with the extension | as it was in the game, see below |
 | Any other recording | off |
 
-The extension (`smarter-ai-0.4.2.w2rx`) is only the switch. It cannot work without the plugin, and
+The extension (`smarter-ai-0.5.0.w2rx`) is only the switch. It cannot work without the plugin, and
 says so in its manifest.
 
 **How the lobby is checked.** Every plugin tells the lobby's host a fingerprint of its own DLL, and
