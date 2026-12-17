@@ -9,7 +9,7 @@ Short addresses (like `427fff`) are War2Combat's. `0x...` addresses are Remaster
 Main is on build 3117 now, so check addresses there before using them. The unit fields (+0x44 hidden,
 +0x46 shield, +0x4a haste, +0x5e goal) come from Mistral's public `names.h` and match what we read in the code.
 
-## Already the same in Smarter AI
+## Already the same in Smarter AI 0.4.2
 
 Runes, sappers sent with attacks, 125 starting mana, cheaper area spell, the area spell's checks, warships
 roaming, new units holding their place, skeletons on a free tile, and the fireball rule.
@@ -18,7 +18,7 @@ roaming, new units holding their place, skeletons on a free tile, and the fireba
 
 ### A. Spells (all in `AiCast`, which is named)
 
-| # | Change | In 0.3.1 now |
+| # | Change | In 0.4.2 now |
 |---|---|---|
 | A1 | **Raise dead stops at 10 skeletons** of the player's own. Skeletons placed on the map don't count. | no limit: **a gap in the port**, also in `AI_fix.w2p` |
 | A2 | "Enemy near" means within **24** tiles, not 30. | 30 |
@@ -33,14 +33,14 @@ roaming, new units holding their place, skeletons on a free tile, and the fireba
 
 ### B. Attacks
 
-| # | Change | In 0.3.1 now | Name needed |
+| # | Change | In 0.4.2 now | Name needed |
 |---|---|---|---|
 | B1 | Casters join an attack only with **at least 200 mana**. | idle casters with no enemy near | none (`AiLaunchGroup`) |
 | B2 | **Units sent to the nearest enemy** (`427fff`) get the attack goal toward its spot, instead of the game's direct order, so they travel as the attack does. | no | the twin of `427fff`, inside `AiStrategicOrders`, not found yet |
 
 ### C. Sappers
 
-| # | Change | In 0.3.1 now | Name needed |
+| # | Change | In 0.4.2 now | Name needed |
 |---|---|---|---|
 | C1 | **Sappers hunt:** a computer's sapper goes after the nearest enemy land unit within 12 tiles (checked at 12, 5 and 1 tiles, the nearest wins) and blows up on it. | only when touching an enemy | none (after `UnitsUpdate`) |
 | C2 | **When a unit dies, sappers sent at it stop** instead of running on to its spot. | no | a hook when a unit dies (`451728`); none published. After `UnitsUpdate`, a check of each sapper's target would do. |
