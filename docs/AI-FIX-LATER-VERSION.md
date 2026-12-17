@@ -67,7 +67,8 @@ roaming, new units holding their place, skeletons on a free tile, and the fireba
 
 ## Plan
 
-Each step is a version of its own, tested in the game before the next.
+Each step is a version of its own, tested in the game before the next. The plan for every version,
+including the building ones, is in [ROADMAP.md](ROADMAP.md).
 
 1. **Start from 0.4.2,** which has been tried in the game and works. Version numbers below are counted from there.
 2. **0.5.0, the safe fixes, all on hooks we already have:**

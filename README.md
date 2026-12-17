@@ -102,6 +102,7 @@ python tools/package.py
 
 How each rule was ported, and what was left out and why, is in
 [docs/PORT-NOTES.md](docs/PORT-NOTES.md).
+What comes next, version by version, is in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 - **Needs names from the loader:** at most two workers repairing, the new lumber limits for sharing
   workers between gold and wood, cannon towers, building closer to the town hall, and catapults and
