@@ -33,14 +33,14 @@ All addresses are Remastered 1.0.2.3110.
 4. **Each candidate (0x4dbde0) must:**
    - be in the same connected area as the centre (`TileKindPtr` value matches);
    - have no blocking tile flag under it (`TileFlagsPtr` masked with 0xdde, or 0xd11 for types with flag 0x10000);
-     flag 0x400 marks tiles kept free on purpose;
+     flag 0x400 means "the computer wants to build here" (Mistral's `defs.h`), so a tile already claimed is refused;
    - pass `SiteCheck` (0x4b4d80), the same check the player's own placement uses (0 = allowed, otherwise a
      reason code);
    - for a shipyard, also have a tile of the same kind as that spot under it.
 5. **The gap, and how it is lost:** the caller (around 0x4db2a1) first sets a switch (0x923808) that makes
    every candidate also need a free border one tile wide around it. **If no site is found with the border,
    it tries again without it.** That second try is where buildings end up shoulder to shoulder and walls
-   form. Two routines mark tiles 0x400 (kept free): 0x4dbc70 around a unit (its size + 2) and 0x4dbcd0
+   form. Two routines mark tiles 0x400 (claimed): 0x4dbc70 around a unit (its size + 2) and 0x4dbcd0
    a block around a centre. Who calls them was not traced.
 
 ## What AI_fix did
@@ -51,7 +51,14 @@ and with the fallback above it may block more, not less.
 
 ## How Smarter AI could do it
 
-### Now, with names the loader already publishes
+### First step: keep gold mines clear
+
+The later version of the AI fix does this (see [AI-FIX-LATER-VERSION.md](AI-FIX-LATER-VERSION.md), D1):
+each gold mine with a town hall within 9 tiles gets the tiles around it marked 0x400, so the ring search
+never puts a building against the mine. `TileFlagsPtr` is named, so this can be done after `UnitsUpdate`.
+Check first that the player's own placement ignores 0x400.
+
+### Then, with names the loader already publishes
 
 Hook **`SiteCheck`** (0x4b4d80; the loader also names it `PlacementCheck`). It is called for every
 candidate site, by the computer's ring search and by the player's placement screen. The hook would:
