@@ -7,8 +7,19 @@ pub const DEATH_KNIGHTS: [u8; 2] = [0x0b, 0x15];
 pub const OGRE_MAGES: [u8; 2] = [0x0d, 0x17];
 pub const SAPPERS: [u8; 2] = [0x0e, 0x0f];
 pub const DEAD_BODY: u8 = 0x69;
+pub const SKELETON: u8 = 0x37;
+/// A death knight raises no more dead while its player has this many skeletons.
+pub const MOST_SKELETONS: usize = 10;
+/// Bit in a unit's `+0x1e` for a unit that was already on the map when the match began.
+pub const PLACED_ON_MAP: u8 = 0x20;
 
+/// Stop what you are doing.
+pub const ORDER_STOP: u8 = 0x02;
+/// A sapper's three ways to blow up: walk to a unit and blow up on it, blow up where it stands,
+/// walk to a tile and blow up there.
+pub const ORDER_DEMOLISH: u8 = 0x13;
 pub const ORDER_EXPLODE: u8 = 0x14;
+pub const ORDER_DEMOLISH_AT: u8 = 0x15;
 /// The mage's fireball (bit 0x20).
 pub const ORDER_FIREBALL: u8 = 0x2b;
 /// The mage's area spell (bit 0x200) and the death knight's (bit 0x80000).
@@ -47,8 +58,15 @@ const CRITTER_TAKEN: u16 = 2;
 /// How far a death knight looks for bodies and an ogre-mage for enemies, in tiles.
 pub const RAISE_REACH: i32 = 8;
 pub const RUNE_REACH: i32 = 14;
-/// With no enemy this near, a caster keeps its mana, and may be sent along with an attack.
-pub const QUIET_REACH: i32 = 30;
+/// With no enemy this near, a caster keeps its mana.
+pub const QUIET_REACH: i32 = 24;
+/// A caster goes along with an attack only with this much mana.
+pub const JOIN_MANA: u8 = 200;
+/// A mage first hides an attacking caster of its side with this much mana, within this many tiles.
+pub const HIDE_FIRST_MANA: u8 = 150;
+const HIDE_FIRST_REACH: i32 = 12;
+/// How far a computer's sapper goes after an enemy.
+pub const SAPPER_HUNT: i32 = 12;
 /// How far the game looks around a caster for something to cast on.
 const SPELL_REACH: i32 = 15;
 /// How near its own side an area spell may land.
@@ -90,6 +108,8 @@ pub struct Unit {
     pub type_flags: u32,
     /// `+0x44`: how long the unit stays hidden; 0 when it can be seen.
     pub timer: u16,
+    /// `+0x26`.
+    pub mana: u8,
     pub goal: u8,
     /// `+0x5f`.
     pub goal_flags: u8,
@@ -197,6 +217,43 @@ pub fn should_explode(units: &[Unit], sapper: usize, stance: &[u8]) -> bool {
     found
 }
 
+/// Whether a player already has as many skeletons as a death knight may raise. Skeletons that were
+/// on the map from the start do not count.
+pub fn skeletons_full(units: &[Unit], player: u8) -> bool {
+    units
+        .iter()
+        .filter(|u| u.alive() && u.kind == SKELETON && u.owner == player && u.state & PLACED_ON_MAP == 0)
+        .count()
+        >= MOST_SKELETONS
+}
+
+/// The enemy a computer's sapper should go and blow up on: the nearest on the ground within 12
+/// tiles, building or not, with none of the sapper's own side beside it. None while it is already
+/// on its way to blow up.
+pub fn hunt_target(units: &[Unit], sapper: usize, stance: &[u8]) -> Option<usize> {
+    let me = units.get(sapper)?;
+    if !me.alive() || !SAPPERS.contains(&me.kind) || matches!(me.order, ORDER_DEMOLISH | ORDER_EXPLODE | ORDER_DEMOLISH_AT) {
+        return None;
+    }
+    nearest(units, sapper, SAPPER_HUNT, |i, u| {
+        u.alive()
+            && enemy(stance, me.owner, u.owner)
+            && u.type_flags & (LAND | BUILDING) != 0
+            && u.type_flags & AIR == 0
+            && !units
+                .iter()
+                .enumerate()
+                .any(|(j, f)| j != i && j != sapper && f.alive() && friend(stance, me.owner, f.owner) && gap(u, f) <= 1)
+    })
+}
+
+/// Whether a sapper on its way to blow up on a unit should stop, because that unit is dead.
+/// `target` is where the sapper's target sits in the unit array; none when it has no target there.
+pub fn chase_over(units: &[Unit], sapper: usize, target: Option<usize>) -> bool {
+    let (Some(me), Some(t)) = (units.get(sapper), target.and_then(|t| units.get(t))) else { return false };
+    me.alive() && SAPPERS.contains(&me.kind) && me.order == ORDER_DEMOLISH && !t.alive()
+}
+
 /// Whether no enemy is near a unit.
 pub fn quiet(units: &[Unit], at: usize, stance: &[u8]) -> bool {
     let Some(me) = units.get(at) else { return true };
@@ -234,19 +291,19 @@ pub fn fireball_target(units: &[Unit], mage: usize, stance: &[u8]) -> Option<usi
     nearest(units, mage, SPELL_REACH, |_, t| t.alive() && enemy(stance, me.owner, t.owner) && t.type_flags & BUILDING == 0)
 }
 
-/// The mage or death knight a mage should hide: the nearest of its own side that can be seen. None
+/// The mage or death knight a mage should hide: first the nearest of its own side within 12 tiles
+/// that is attacking and has 150 mana, otherwise the nearest of its own side that can be seen. None
 /// while another mage of the same player is hiding one.
 pub fn hide_target(units: &[Unit], mage: usize, stance: &[u8]) -> Option<usize> {
     let me = units.get(mage)?;
     if units.iter().any(|u| u.alive() && u.owner == me.owner && u.order == ORDER_HIDE) {
         return None;
     }
-    nearest(units, mage, SPELL_REACH, |_, u| {
-        u.alive()
-            && friend(stance, me.owner, u.owner)
-            && u.timer == 0
-            && (MAGES.contains(&u.kind) || DEATH_KNIGHTS.contains(&u.kind))
-    })
+    let can_hide = |u: &Unit| {
+        u.alive() && friend(stance, me.owner, u.owner) && u.timer == 0 && (MAGES.contains(&u.kind) || DEATH_KNIGHTS.contains(&u.kind))
+    };
+    nearest(units, mage, HIDE_FIRST_REACH, |_, u| can_hide(u) && u.goal == GOAL_ATTACK && u.mana >= HIDE_FIRST_MANA)
+        .or_else(|| nearest(units, mage, SPELL_REACH, |_, u| can_hide(u)))
 }
 
 /// Whether an area spell should go on a building, with its own side near it or not.
@@ -256,16 +313,16 @@ pub fn area_on_building(me: &Unit, target: &Unit, stance: &[u8]) -> bool {
         && target.type_flags & BUILDING != 0
 }
 
-/// Whether a unit that stayed behind should go with the attack its player just sent: an idle mage
-/// or death knight with no enemy near, or a sapper.
-pub fn joins_attack(units: &[Unit], at: usize, player: u8, stance: &[u8]) -> bool {
+/// Whether a unit that stayed behind should go with the attack its player just sent: a mage or
+/// death knight that can be seen and has 200 mana, or a sapper.
+pub fn joins_attack(units: &[Unit], at: usize, player: u8) -> bool {
     let Some(u) = units.get(at) else { return false };
     u.alive()
         && u.owner == player
         && !matches!(u.goal, GOAL_NONE | GOAL_ATTACK)
         && u.goal_flags & STAYS_HOME == 0
         && (SAPPERS.contains(&u.kind)
-            || ((MAGES.contains(&u.kind) || DEATH_KNIGHTS.contains(&u.kind)) && u.timer == 0 && quiet(units, at, stance)))
+            || ((MAGES.contains(&u.kind) || DEATH_KNIGHTS.contains(&u.kind)) && u.timer == 0 && u.mana >= JOIN_MANA))
 }
 
 /// A match with several human players that this machine played, for its recording.
@@ -350,7 +407,7 @@ mod tests {
     }
 
     fn unit(kind: u8, owner: u8, x: i32, y: i32) -> Unit {
-        Unit { x, y, w: 1, h: 1, kind, owner, state: 0, marks: 0, order: 2, order_x: 0, order_y: 0, type_flags: LAND, timer: 0, goal: 1, goal_flags: 0 }
+        Unit { x, y, w: 1, h: 1, kind, owner, state: 0, marks: 0, order: 2, order_x: 0, order_y: 0, type_flags: LAND, timer: 0, mana: 0, goal: 1, goal_flags: 0 }
     }
 
     fn body(x: i32, y: i32) -> Unit {
@@ -442,12 +499,12 @@ mod tests {
     }
 
     #[test]
-    fn quiet_means_no_enemy_within_30() {
+    fn quiet_means_no_enemy_within_24() {
         let s = stance();
         let me = unit(0x0a, ME, 50, 50);
         assert!(quiet(&[me], 0, &s));
-        assert!(!quiet(&[me, unit(0, FOE, 80, 50)], 0, &s));
-        assert!(quiet(&[me, unit(0, FOE, 81, 50), unit(0, PAL, 51, 50), unit(0x39, 15, 52, 50)], 0, &s));
+        assert!(!quiet(&[me, unit(0, FOE, 74, 50)], 0, &s));
+        assert!(quiet(&[me, unit(0, FOE, 75, 50), unit(0, PAL, 51, 50), unit(0x39, 15, 52, 50)], 0, &s));
         assert!(quiet(&[me, Unit { state: 2, ..unit(0, FOE, 60, 50) }], 0, &s));
     }
 
@@ -497,12 +554,12 @@ mod tests {
 
     #[test]
     fn who_joins_an_attack() {
-        let s = stance();
-        let joins = |u: Unit, rest: &[Unit]| joins_attack(&[&[u], rest].concat(), 0, ME, &s);
-        let mage = unit(0x0a, ME, 20, 20);
+        let joins = |u: Unit, rest: &[Unit]| joins_attack(&[&[u], rest].concat(), 0, ME);
+        let mage = Unit { mana: JOIN_MANA, ..unit(0x0a, ME, 20, 20) };
         let foe = unit(0, FOE, 30, 20);
         assert!(joins(mage, &[]));
-        assert!(!joins(mage, &[foe]));
+        assert!(joins(mage, &[foe]), "an enemy near does not keep it home");
+        assert!(!joins(Unit { mana: JOIN_MANA - 1, ..mage }, &[]));
         assert!(!joins(Unit { timer: 1, ..mage }, &[]));
         assert!(!joins(Unit { goal: GOAL_ATTACK, ..mage }, &[]));
         assert!(!joins(Unit { goal: GOAL_NONE, ..mage }, &[]));
@@ -511,6 +568,63 @@ mod tests {
         assert!(joins(unit(0x0e, ME, 20, 20), &[foe]), "a sapper goes anyway");
         assert!(!joins(unit(1, ME, 20, 20), &[]), "a grunt is the game's own business");
         assert!(!joins(Unit { state: 2, ..mage }, &[]));
+    }
+
+    #[test]
+    fn ten_skeletons_at_most() {
+        let skeleton = |owner, state| Unit { state, ..unit(SKELETON, owner, 5, 5) };
+        let mut u: Vec<Unit> = (0..9).map(|_| skeleton(ME, 0)).collect();
+        assert!(!skeletons_full(&u, ME));
+        u.push(skeleton(PAL, 0));
+        u.push(skeleton(ME, PLACED_ON_MAP));
+        u.push(skeleton(ME, 2));
+        assert!(!skeletons_full(&u, ME), "another player's, the map's own and dead ones do not count");
+        u.push(skeleton(ME, 0));
+        assert!(skeletons_full(&u, ME));
+    }
+
+    #[test]
+    fn hiding_attackers_first() {
+        let s = stance();
+        let me = unit(0x0a, ME, 20, 20);
+        let near = unit(0x0b, ME, 22, 20);
+        let attacker = Unit { goal: GOAL_ATTACK, mana: HIDE_FIRST_MANA, ..unit(0x0a, ME, 30, 20) };
+        assert_eq!(hide_target(&[me, near, attacker], 0, &s), Some(2));
+        assert_eq!(hide_target(&[me, near, Unit { mana: HIDE_FIRST_MANA - 1, ..attacker }], 0, &s), Some(1));
+        assert_eq!(hide_target(&[me, near, Unit { goal: 1, ..attacker }], 0, &s), Some(1));
+        assert_eq!(hide_target(&[me, near, Unit { x: 34, ..attacker }], 0, &s), Some(1), "more than 12 tiles");
+    }
+
+    #[test]
+    fn sappers_hunt() {
+        let s = stance();
+        let sapper = unit(0x0f, ME, 20, 20);
+        let foe = unit(0, FOE, 30, 20);
+        assert_eq!(hunt_target(&[sapper, foe], 0, &s), Some(1));
+        assert_eq!(hunt_target(&[sapper, foe, unit(0, FOE, 25, 25)], 0, &s), Some(2), "the nearest");
+        assert_eq!(hunt_target(&[sapper, building(FOE, 28, 18, 4)], 0, &s), Some(1));
+        assert_eq!(hunt_target(&[sapper, unit(0, FOE, 33, 20)], 0, &s), None, "more than 12 tiles");
+        assert_eq!(hunt_target(&[sapper, foe, unit(1, PAL, 31, 20)], 0, &s), None, "a friend beside it");
+        assert_eq!(hunt_target(&[sapper, Unit { type_flags: AIR, ..foe }], 0, &s), None);
+        assert_eq!(hunt_target(&[sapper, Unit { state: 2, ..foe }], 0, &s), None);
+        assert_eq!(hunt_target(&[sapper, unit(0x39, 15, 25, 20)], 0, &s), None, "a critter");
+        assert_eq!(hunt_target(&[unit(1, ME, 20, 20), foe], 0, &s), None, "a grunt");
+        for order in [ORDER_DEMOLISH, ORDER_EXPLODE, ORDER_DEMOLISH_AT] {
+            assert_eq!(hunt_target(&[Unit { order, ..sapper }, foe], 0, &s), None, "on its way already");
+        }
+    }
+
+    #[test]
+    fn sappers_stop_when_the_target_dies() {
+        let sapper = Unit { order: ORDER_DEMOLISH, ..unit(0x0f, ME, 20, 20) };
+        let foe = unit(0, FOE, 30, 20);
+        let dead = Unit { state: 2, ..foe };
+        assert!(chase_over(&[sapper, dead], 0, Some(1)));
+        assert!(!chase_over(&[sapper, foe], 0, Some(1)));
+        assert!(!chase_over(&[sapper, dead], 0, None));
+        assert!(!chase_over(&[sapper, dead], 0, Some(7)));
+        assert!(!chase_over(&[Unit { order: ORDER_DEMOLISH_AT, ..sapper }, dead], 0, Some(1)));
+        assert!(!chase_over(&[Unit { kind: 1, ..sapper }, dead], 0, Some(1)));
     }
 
     #[test]
