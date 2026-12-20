@@ -9,6 +9,8 @@
 //! - `UnitsUpdate`, the unit step of one cycle. After it, a computer's sapper that touches an enemy
 //!   is told to blow up; one on its way to a unit that has died stops; one with an enemy within 12
 //!   tiles goes and blows up on it.
+//!   Every 8 cycles the tiles up to 3 around a gold mine with a computer's town hall within 9 tiles
+//!   are marked "a computer wants to build here" (`TileFlagsPtr`), so its site search skips them.
 //! - `AiLaunchGroup`, which sends a group to attack. After it, casters with 200 mana and sappers go along.
 //! - `PlaceTrainedUnit`: a caster a computer trained starts with 125 mana.
 //! - `AiChoosePost`: a land unit a computer gets during the match stays where it appears.
@@ -99,6 +101,8 @@ struct Game {
     game_seed: *const u32,
     map_side: *const u16,
     tile_kinds: *const *const u16,
+    /// The tile flags; none when the loader does not name them, and then gold mines are not kept clear.
+    tile_flags: Option<*const *mut u16>,
     cycle: *const u32,
     enemy_search: SearchFn,
     unit_order: UnitOrderFn,
@@ -163,7 +167,7 @@ enum News {
 }
 
 /// What was done this match, for the log.
-static DONE: [AtomicU32; 23] = [const { AtomicU32::new(0) }; 23];
+static DONE: [AtomicU32; 25] = [const { AtomicU32::new(0) }; 25];
 const RAISED: usize = 0;
 const RUNED: usize = 1;
 const EXPLODED: usize = 2;
@@ -187,7 +191,9 @@ const COILS: usize = 19;
 const ARMOURED: usize = 20;
 const HASTED: usize = 21;
 const ECONOMY: usize = 22;
-const DONE_NAMES: [&str; 23] = [
+const MINE_TILES: usize = 23;
+const MINE_TILES_FREED: usize = 24;
+const DONE_NAMES: [&str; 25] = [
     "raise dead",
     "runes",
     "sappers blown up",
@@ -211,7 +217,19 @@ const DONE_NAMES: [&str; 23] = [
     "casters given unholy armour",
     "casters hasted",
     "area spells on gold carriers or halls by hidden or armoured casters",
+    "tiles around gold mines kept clear",
+    "tiles around gold mines given back",
 ];
+
+/// In a tile's flags: a computer wants to build here, so its site search skips the tile. The
+/// player's own placement does not look at it.
+const TILE_CLAIMED: u16 = 0x400;
+/// In a tile's flags: a building stands on it.
+const TILE_BUILDING: u16 = 0x800;
+/// Gold mines are looked at every this many cycles.
+const MINES_EVERY: u32 = 8;
+/// The tiles this plugin marked claimed in this match, by index, in order.
+static MARKED: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 
 fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -269,6 +287,7 @@ fn resolve() -> Result<Game, &'static str> {
         game_seed: at("GameSeed")? as _,
         map_side: at("MapSide")? as _,
         tile_kinds: at("TileKindPtr")? as _,
+        tile_flags: lookup("TileFlagsPtr").map(|a| a as _),
         cycle: at("SimCycle")? as _,
         // SAFETY: the loader publishes these names with these shapes.
         enemy_search: unsafe { core::mem::transmute::<usize, SearchFn>(at("AiEnemySearch")?) },
@@ -820,6 +839,54 @@ impl Game {
         }
     }
 
+    /// D1: marks the tiles around gold mines with a computer's town hall near as claimed, so the
+    /// computer builds nothing against the mine, and gives back the tiles it marked once no hall is near.
+    /// Tiles the game itself claimed are never touched.
+    fn keep_mines_clear(&self) {
+        let Some(flags) = self.tile_flags else { return };
+        if unsafe { self.cycle.read() } % MINES_EVERY != 0 {
+            return;
+        }
+        let flags = unsafe { flags.read() };
+        let side = i32::from(unsafe { self.map_side.read() });
+        if flags.is_null() || !(1..=1024).contains(&side) {
+            return;
+        }
+        let units = self.snapshot();
+        let wanted: Vec<u32> =
+            model::mine_clear_tiles(&units, side, |p| self.is_computer(p)).into_iter().map(|(x, y)| (y * side + x) as u32).collect();
+        let mut marked = locked(&MARKED);
+        let at = |i: u32| unsafe { flags.add(i as usize) };
+        let (mut freed, mut claimed) = (0, 0);
+        marked.retain(|&i| {
+            if wanted.binary_search(&i).is_ok() {
+                return true;
+            }
+            unsafe { at(i).write(at(i).read() & !TILE_CLAIMED) };
+            freed += 1;
+            false
+        });
+        for &i in &wanted {
+            let f = unsafe { at(i).read() };
+            if f & (TILE_CLAIMED | TILE_BUILDING) == 0 {
+                unsafe { at(i).write(f | TILE_CLAIMED) };
+                if let Err(k) = marked.binary_search(&i) {
+                    marked.insert(k, i);
+                    claimed += 1;
+                }
+            }
+        }
+        drop(marked);
+        if claimed != 0 {
+            self.note(MINE_TILES, || format!("{claimed} tiles around gold mines kept clear"));
+            DONE[MINE_TILES].fetch_add(claimed - 1, Ordering::Relaxed);
+        }
+        if freed != 0 {
+            self.note(MINE_TILES_FREED, || format!("{freed} tiles around gold mines given back, no hall near"));
+            DONE[MINE_TILES_FREED].fetch_add(freed - 1, Ordering::Relaxed);
+        }
+    }
+
     fn sappers(&self) {
         let (base, n) = self.array();
         let waiting = |i: usize| unsafe {
@@ -1145,6 +1212,7 @@ unsafe extern "C" fn step_detour() {
     }
     acting(|g| {
         g.sappers();
+        g.keep_mines_clear();
         true
     });
 }
@@ -1183,7 +1251,12 @@ unsafe extern "C" fn on_load(host: *const W2rHost) -> W2rStatus {
     HOST.store(host.cast_mut(), Ordering::Release);
     let Some(h) = self::host() else { return W2R_E_STATE };
     match resolve() {
-        Ok(g) => drop(GAME.set(g)),
+        Ok(g) => {
+            if g.tile_flags.is_none() {
+                log(W2R_LOG_WARN, "symbol TileFlagsPtr not available; gold mines are not kept clear");
+            }
+            drop(GAME.set(g))
+        }
         Err(name) => {
             log(W2R_LOG_ERROR, &format!("symbol {name} not available; the computer plays as it always does"));
             return W2R_E_STATE;
@@ -1290,6 +1363,8 @@ unsafe extern "C" fn on_event(event: *const W2rEvent) {
             let agreed = locked(&LOBBY).as_ref().and_then(Lobby::agreed);
             *locked(&SEATS) = (GAME.get().and_then(Game::human_seats), agreed);
             locked(&LAID).clear();
+            // A new map: its tiles carry no marks of ours.
+            locked(&MARKED).clear();
             LAST_PROGRESS.store(0, Ordering::Relaxed);
             DECISION.store(UNDECIDED, Ordering::Release);
         }
