@@ -1,4 +1,4 @@
-# Smarter AI 0.6.0 (EXPERIMENTAL)
+# Smarter AI 0.6.1 (EXPERIMENTAL)
 
 > **EXPERIMENTAL.** 0.4.2 has been tried in the game and works, but it has had little testing. The rules
 > new in 0.5.0 and 0.6.0 (marked *new*) have not been tried in the game yet. Expect rough edges, and do not rely on
@@ -52,7 +52,7 @@ computer nothing. It changes no game file.
 ## Install
 
 You need Warcraft II Remastered 1.0.2.3117 and the
-[W2R Mod Loader](https://github.com/hastinbe/w2r-mod-loader-releases), core 2.254.0 or newer.
+[W2R Mod Loader](https://github.com/hastinbe/w2r-mod-loader-releases), core 2.324.0 or newer.
 
 **The plugin** (all you need for the campaign and Custom Scenario): in the W2R Mod Loader app, find
 **Smarter AI** in the plugin list and install it, approve what it asks for (`game.read`, `hooks.raw` and
@@ -76,7 +76,7 @@ or it stays off for everyone.
 | A recording of an Arcade game with the extension | as it was in the game, see below |
 | Any other recording | off |
 
-The extension (`smarter-ai-0.6.0.w2rx`) is only the switch. It cannot work without the plugin, and
+The extension (`smarter-ai-0.6.1.w2rx`) is only the switch. It cannot work without the plugin, and
 says so in its manifest.
 
 **How the lobby is checked.** Every plugin tells the lobby's host a fingerprint of its own DLL, and
@@ -102,7 +102,9 @@ reporting a problem.
   `AiPassB`, `UnitCreate` and `PresentFrame`, all named by the loader.
 - `net.send`: the lobby check described under "Where it is on". Nothing else is sent.
 
-It changes what computer players do, so `affects_simulation` is true.
+It changes what computer players do, but only while it is on, so `affects_simulation` is false: the loader counts it in the lobby's plugin check (the fingerprint) only while the Smarter AI extension is on, as it does Classic Balance and Waypoint Assist for their modes.
+
+While it is on in a match, it writes a line to `w2r.log` about every two minutes of game time (every 6000 cycles), "match so far at cycle N:", with what it has done (or "nothing yet"), and the same at the end of the match. So a game that is left or closed without a result still shows what it did.
 
 ## Build
 
