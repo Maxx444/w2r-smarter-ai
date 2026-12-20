@@ -11,11 +11,12 @@ so it is not tied to one build, but any address still to be turned into a name m
 | Version | What | State |
 |---|---|---|
 | 0.4.2 | The port of `AI_fix.w2p` | Released, tried in the game and works |
-| 0.5.0 | The safe fixes from the later AI fix | [Draft PR #3](https://github.com/Maxx444/w2r-smarter-ai/pull/3), being tried in the game |
-| 0.6.0 | The new spells | [Draft PR #4](https://github.com/Maxx444/w2r-smarter-ai/pull/4), on top of #3 |
-| 0.7.0 | Keep gold mines clear | [Draft PR #5](https://github.com/Maxx444/w2r-smarter-ai/pull/5), on top of #4 |
-| 0.8.0 | Building: lanes and hall doors | [Draft PR #6](https://github.com/Maxx444/w2r-smarter-ai/pull/6), on top of #5 |
-| 0.9.0 | Building: no walls, no split base | [Draft PR #7](https://github.com/Maxx444/w2r-smarter-ai/pull/7), on top of #6 |
+| 0.4.3 | Beau's: counted in the lobby check only while the extension is on | Released; its change is in every draft below |
+| 0.5.1 | The safe fixes from the later AI fix | [Draft PR #3](https://github.com/Maxx444/w2r-smarter-ai/pull/3), being tried in the game |
+| 0.6.1 | The new spells | [Draft PR #4](https://github.com/Maxx444/w2r-smarter-ai/pull/4), on top of #3 |
+| 0.7.1 | Keep gold mines clear | [Draft PR #5](https://github.com/Maxx444/w2r-smarter-ai/pull/5), on top of #4 |
+| 0.8.1 | Building: lanes and hall doors | [Draft PR #6](https://github.com/Maxx444/w2r-smarter-ai/pull/6), on top of #5 |
+| 0.9.1 | Building: no walls, no split base | [Draft PR #7](https://github.com/Maxx444/w2r-smarter-ai/pull/7), on top of #6 |
 | later | Rules that need names from Beau | Waiting for names |
 
 ## 0.5.0: the safe fixes
