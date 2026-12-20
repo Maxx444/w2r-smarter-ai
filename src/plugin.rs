@@ -5,8 +5,9 @@
 //!   other casters are tried before the game's own choice; raise dead and area spells on buildings
 //!   after it, when the game found nothing to cast. Orders are given as the game gives its own.
 //! - `UnitsUpdate`, the unit step of one cycle. After it, a computer's sapper that touches an enemy
-//!   is told to blow up.
-//! - `AiLaunchGroup`, which sends a group to attack. After it, idle casters and sappers go along.
+//!   is told to blow up; one on its way to a unit that has died stops; one with an enemy within 12
+//!   tiles goes and blows up on it.
+//! - `AiLaunchGroup`, which sends a group to attack. After it, casters with 200 mana and sappers go along.
 //! - `PlaceTrainedUnit`: a caster a computer trained starts with 125 mana.
 //! - `AiChoosePost`: a land unit a computer gets during the match stays where it appears.
 //! - `AiPassB`, the computers' goal pass. Before it, warships that go back and forth to the oil are
@@ -62,10 +63,11 @@ const UNIT_GOAL_FLAGS: usize = 0x5f;
 const CROSSES_WATER: u8 = 1;
 const UNIT_ORDER_X: usize = 0x84;
 const UNIT_ORDER_Y: usize = 0x86;
+/// The unit an order is aimed at.
+const UNIT_ORDER_TARGET: usize = 0x88;
 /// More units than the game can hold; a count above it is not believed.
 const MOST_UNITS: usize = 4096;
 
-const SKELETON: u32 = 0x37;
 const OWNER_COMPUTER: u8 = 1;
 const LOBBY_SLOT_STRIDE: usize = 0x26;
 const LOBBY_SLOT_NET: usize = 4;
@@ -153,7 +155,7 @@ enum News {
 }
 
 /// What was done this match, for the log.
-static DONE: [AtomicU32; 15] = [const { AtomicU32::new(0) }; 15];
+static DONE: [AtomicU32; 18] = [const { AtomicU32::new(0) }; 18];
 const RAISED: usize = 0;
 const RUNED: usize = 1;
 const EXPLODED: usize = 2;
@@ -169,7 +171,10 @@ const HIDDEN: usize = 11;
 const STAYED: usize = 12;
 const ROAMING: usize = 13;
 const MOVED_OVER: usize = 14;
-const DONE_NAMES: [&str; 15] = [
+const SKELETONS_FULL: usize = 15;
+const HUNTED: usize = 16;
+const CHASE_OVER: usize = 17;
+const DONE_NAMES: [&str; 18] = [
     "raise dead",
     "runes",
     "sappers blown up",
@@ -185,6 +190,9 @@ const DONE_NAMES: [&str; 15] = [
     "new land units left where they appeared",
     "warships set to roam",
     "skeletons put beside a taken tile",
+    "raise dead held back at 10 skeletons",
+    "sappers sent after an enemy",
+    "sappers stopped, their target dead",
 ];
 
 fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -287,13 +295,16 @@ impl Game {
                     | model::ORDER_HIDE
                     | model::ORDER_MAGE_AREA
                     | model::ORDER_KNIGHT_AREA
-                    | model::ORDER_FIREBALL) => next,
+                    | model::ORDER_FIREBALL
+                    | model::ORDER_DEMOLISH
+                    | model::ORDER_DEMOLISH_AT) => next,
                     _ => byte(p, UNIT_ORDER),
                 },
                 order_x: word(p, UNIT_ORDER_X).into(),
                 order_y: word(p, UNIT_ORDER_Y).into(),
                 type_flags: self.type_flags.add(kind.into()).read(),
                 timer: word(p, UNIT_TIMER),
+                mana: byte(p, UNIT_MANA),
                 goal: byte(p, UNIT_GOAL),
                 goal_flags: byte(p, UNIT_GOAL_FLAGS),
             }
@@ -331,6 +342,19 @@ impl Game {
             self.order_current.write(order.into());
             (self.unit_order)(unit, x, y, target.cast(), handler);
             self.order_current.write(0);
+            byte(unit, UNIT_NEXT_ORDER) == order || byte(unit, UNIT_ORDER) == order
+        }
+    }
+
+    /// Gives `unit` an order as the game gives its own, at a tile or on `target` unless it is
+    /// null. Whether the unit took it.
+    unsafe fn order(&self, unit: *mut u8, order: u8, x: i32, y: i32, target: *mut u8) -> bool {
+        unsafe {
+            let handler = self.order_handlers.add(order.into()).read();
+            if handler.is_null() {
+                return false;
+            }
+            (self.unit_order)(unit, x, y, target.cast(), handler);
             byte(unit, UNIT_NEXT_ORDER) == order || byte(unit, UNIT_ORDER) == order
         }
     }
@@ -448,6 +472,10 @@ impl Game {
         }
         let Some(i) = self.index_of(unit) else { return false };
         let units = self.snapshot();
+        if model::skeletons_full(&units, me.owner) {
+            DONE[SKELETONS_FULL].fetch_add(1, Ordering::Relaxed);
+            return false;
+        }
         let Some(b) = model::body_for(&units, i) else { return false };
         let at = units[b];
         if !unsafe { self.cast_at(unit, model::ORDER_RAISE_DEAD, at.x, at.y, core::ptr::null_mut()) } {
@@ -639,7 +667,7 @@ impl Game {
         let post = post_of(leader);
         let Some(there) = self.ground((post & 0xffff) as i32, (post >> 16) as i32) else { return };
         for (i, u) in units.iter().enumerate() {
-            if !model::joins_attack(&units, i, player, self.stance()) || self.ground(u.x, u.y) != Some(there) {
+            if !model::joins_attack(&units, i, player) || self.ground(u.x, u.y) != Some(there) {
                 continue;
             }
             unsafe {
@@ -681,14 +709,29 @@ impl Game {
         }
         let units = self.snapshot();
         for i in (0..n).filter(|&i| waiting(i)) {
-            if model::should_explode(&units, i, self.stance()) {
-                let me = units[i];
-                let p = unsafe { base.add(i * UNIT_SIZE) };
-                // Its own tile as the destination, and no target, so nothing is left of its last order.
-                unsafe { (self.unit_order)(p, me.x, me.y, core::ptr::null_mut(), explode as *mut c_void) };
-                if unsafe { byte(p, UNIT_NEXT_ORDER) } != model::ORDER_EXPLODE {
-                    continue;
+            let p = unsafe { base.add(i * UNIT_SIZE) };
+            let me = units[i];
+            if !model::should_explode(&units, i, self.stance()) {
+                let aimed = unsafe { p.add(UNIT_ORDER_TARGET).cast::<*const u8>().read_unaligned() };
+                let aimed = if aimed.is_null() { None } else { self.index_of(aimed) };
+                if model::chase_over(&units, i, aimed) {
+                    if unsafe { self.order(p, model::ORDER_STOP, me.x, me.y, core::ptr::null_mut()) } {
+                        self.note(CHASE_OVER, || format!("player {} sapper at {},{} stops: its target died", me.owner, me.x, me.y));
+                    }
+                } else if let Some(t) = model::hunt_target(&units, i, self.stance()) {
+                    let target = unsafe { base.add(t * UNIT_SIZE) };
+                    let at = units[t];
+                    if unsafe { self.order(p, model::ORDER_DEMOLISH, at.x, at.y, target) } {
+                        self.note(HUNTED, || {
+                            format!("player {} sapper at {},{} goes after {:#04x} at {},{}", me.owner, me.x, me.y, at.kind, at.x, at.y)
+                        });
+                    }
                 }
+                continue;
+            }
+            // Its own tile as the destination, and no target, so nothing is left of its last order.
+            unsafe { (self.unit_order)(p, me.x, me.y, core::ptr::null_mut(), explode as *mut c_void) };
+            if unsafe { byte(p, UNIT_NEXT_ORDER) } == model::ORDER_EXPLODE {
                 self.note(EXPLODED, || format!("player {} sapper at {},{} blows up", me.owner, me.x, me.y));
             }
         }
@@ -821,7 +864,7 @@ unsafe extern "C" fn create_detour(x: u32, y: u32, kind: u32, owner: u32) -> *mu
     let place = ORIGINAL_PLACE.load(Ordering::Acquire);
     // Only the raising of the dead makes skeletons during a match.
     if !unit.is_null()
-        || kind != SKELETON
+        || kind != u32::from(model::SKELETON)
         || place == 0
         || !IN_STEP.load(Ordering::Acquire)
         || PLACING.swap(true, Ordering::AcqRel)
@@ -967,6 +1010,10 @@ fn save_notes() {
 }
 
 unsafe extern "C" fn step_detour() {
+    acting(|g| {
+        progress(unsafe { g.cycle.read() });
+        true
+    });
     let original = ORIGINAL_STEP.load(Ordering::Acquire);
     if original != 0 {
         let original: StepFn = unsafe { core::mem::transmute(original) };
@@ -1063,6 +1110,26 @@ unsafe extern "C" fn on_load(host: *const W2rHost) -> W2rStatus {
     W2R_OK
 }
 
+/// A line in the log about every two minutes of game time while the plugin acts, so a match that
+/// is left or closed without a result still shows what it did.
+const PROGRESS_EVERY: u32 = 6000;
+static LAST_PROGRESS: AtomicU32 = AtomicU32::new(0);
+
+fn progress(cycle: u32) {
+    if cycle == 0 || cycle % PROGRESS_EVERY != 0 || LAST_PROGRESS.swap(cycle, Ordering::Relaxed) == cycle {
+        return;
+    }
+    let parts: Vec<String> = DONE
+        .iter()
+        .zip(DONE_NAMES)
+        .map(|(n, what)| (n.load(Ordering::Relaxed), what))
+        .filter(|&(n, _)| n != 0)
+        .map(|(n, what)| format!("{n} {what}"))
+        .collect();
+    let done = if parts.is_empty() { "nothing yet".to_string() } else { parts.join(", ") };
+    log(W2R_LOG_INFO, &format!("match so far at cycle {cycle}: {done}"));
+}
+
 /// Ends the match's count, with a line when the plugin acted in it.
 fn summary() {
     let counts = DONE.each_ref().map(|n| n.swap(0, Ordering::Relaxed));
@@ -1101,6 +1168,7 @@ unsafe extern "C" fn on_event(event: *const W2rEvent) {
             let agreed = locked(&LOBBY).as_ref().and_then(Lobby::agreed);
             *locked(&SEATS) = (GAME.get().and_then(Game::human_seats), agreed);
             locked(&LAID).clear();
+            LAST_PROGRESS.store(0, Ordering::Relaxed);
             DECISION.store(UNDECIDED, Ordering::Release);
         }
         W2R_EVT_MATCH_END => {
