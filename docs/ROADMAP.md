@@ -41,7 +41,7 @@ Through `AiCast`, tried before the game's own choice; when none fits, the game c
 - **A7** Death knights haste their armoured casters within 16 tiles.
 - **A8** Death knights cast death coil at a gryphon rider or dragon that is standing still, within 18 tiles.
 - **A9** Shielded or hidden casters drop blizzard or death and decay (whirlwind without it) on enemy workers
-  carrying nothing within 50 tiles, otherwise on keeps and castles, then on town halls.
+  carrying gold within 50 tiles, otherwise on keeps and castles, then on town halls.
 - **A3** Casters stand their ground with enemies within 12 tiles. Only if the routine that sets a unit's
   goal has a name by then; otherwise it moves to "later".
 
