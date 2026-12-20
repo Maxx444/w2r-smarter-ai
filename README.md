@@ -1,7 +1,7 @@
-# Smarter AI 0.7.1 (EXPERIMENTAL)
+# Smarter AI 0.8.1 (EXPERIMENTAL)
 
 > **EXPERIMENTAL.** 0.4.2 has been tried in the game and works, but it has had little testing. The rules
-> new in 0.5.0 to 0.7.1 (marked *new*) have not been tried in the game yet. Expect rough edges, and do not rely on
+> new in 0.5.0 to 0.8.1 (marked *new*) have not been tried in the game yet. Expect rough edges, and do not rely on
 > it in games you care about.
 
 A W2R Mod Loader plugin that makes Warcraft II's computer players use their casters,
@@ -50,6 +50,12 @@ mod loader by Maxx444. The code here is new, written for Remastered and the load
   computer's own site search skips, so it builds nothing against the mine. The player's own placement does
   not look at that mark. The marks go when no hall is near; tiles the game marked itself are left alone.
   In a game loaded from a save, marks made before the save stay until the end of the game.
+- *New in 0.8.0:* **Computers keep their paths open when they build.** A site the game allows for a
+  computer's worker is refused when it touches the worker's own town hall (a one-tile ring stays free, so
+  workers reach the hall from every side), when it lies on the lane, three tiles wide, between that hall and
+  a gold mine within 12 tiles, or on the lane between the hall or a lumber mill and the nearest trees its
+  workers are cutting, within 20 tiles. Town halls and oil platforms are left to the game. When every site
+  is refused, the computer builds nothing then and tries again later. Players' own placement is not changed.
 
 It only uses spells the computer has learned. Apart from the starting mana above it gives the
 computer nothing. It changes no game file.
@@ -81,7 +87,7 @@ or it stays off for everyone.
 | A recording of an Arcade game with the extension | as it was in the game, see below |
 | Any other recording | off |
 
-The extension (`smarter-ai-0.7.1.w2rx`) is only the switch. It cannot work without the plugin, and
+The extension (`smarter-ai-0.8.1.w2rx`) is only the switch. It cannot work without the plugin, and
 says so in its manifest.
 
 **How the lobby is checked.** Every plugin tells the lobby's host a fingerprint of its own DLL, and
@@ -104,7 +110,7 @@ reporting a problem.
 
 - `game.read`: looks up the game's units, players, spells and map by the loader's names.
 - `hooks.raw`: hooks on `AiCast`, `UnitsUpdate`, `AiLaunchGroup`, `PlaceTrainedUnit`, `AiChoosePost`,
-  `AiPassB`, `UnitCreate` and `PresentFrame`, all named by the loader.
+  `AiPassB`, `UnitCreate`, `SiteCheck` and `PresentFrame`, all named by the loader.
 - `net.send`: the lobby check described under "Where it is on". Nothing else is sent.
 
 It changes what computer players do, but only while it is on, so `affects_simulation` is false: the loader counts it in the lobby's plugin check (the fingerprint) only while the Smarter AI extension is on, as it does Classic Balance and Waypoint Assist for their modes.

@@ -17,6 +17,10 @@
 //! - `AiPassB`, the computers' goal pass. Before it, warships that go back and forth to the oil are
 //!   set to roam.
 //! - `UnitCreate`: a skeleton a computer raises on a taken tile appears on the nearest free one.
+//! - `SiteCheck`, the game's check of a building site. For a computer's worker, a site the game
+//!   allows is refused beside its town hall, on the lane from the hall to a gold mine within 12 tiles,
+//!   and on the lane from the hall or a lumber mill to the trees its workers cut. Town halls and oil
+//!   platforms are left to the game. When it refuses every site, the computer tries again later.
 //! - `PresentFrame`, for the lobby's messages and the notes file. Without it the plugin still works,
 //!   but is off in Arcade games with several human players.
 //!
@@ -41,6 +45,7 @@ type LaunchFn = unsafe extern "C" fn(i32) -> i32;
 type PlaceFn = unsafe extern "C" fn(u32, u32, u32, u32, *const c_void) -> *mut u8;
 type PostFn = unsafe extern "C" fn(*mut u8, *mut u32);
 type CreateFn = unsafe extern "C" fn(u32, u32, u32, u32) -> *mut u8;
+type SiteFn = unsafe extern "C" fn(*mut u8, i32, i32, i32) -> i32;
 type SearchFn = unsafe extern "C" fn(*mut u8) -> *mut u8;
 type UnitOrderFn = unsafe extern "C" fn(*mut u8, i32, i32, *mut c_void, *mut c_void);
 type OrderSetFn = unsafe extern "C" fn(*mut u8, u32);
@@ -123,6 +128,7 @@ static ORIGINAL_PLACE: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_POST: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_PASS: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_CREATE: AtomicUsize = AtomicUsize::new(0);
+static ORIGINAL_SITE: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_FRAME: AtomicUsize = AtomicUsize::new(0);
 
 /// The decision for this match: not made yet, off or on. Made when the match first needs it and
@@ -167,7 +173,7 @@ enum News {
 }
 
 /// What was done this match, for the log.
-static DONE: [AtomicU32; 25] = [const { AtomicU32::new(0) }; 25];
+static DONE: [AtomicU32; 28] = [const { AtomicU32::new(0) }; 28];
 const RAISED: usize = 0;
 const RUNED: usize = 1;
 const EXPLODED: usize = 2;
@@ -193,7 +199,10 @@ const HASTED: usize = 21;
 const ECONOMY: usize = 22;
 const MINE_TILES: usize = 23;
 const MINE_TILES_FREED: usize = 24;
-const DONE_NAMES: [&str; 25] = [
+const SITE_HALL_DOOR: usize = 25;
+const SITE_MINE_LANE: usize = 26;
+const SITE_WOOD_LANE: usize = 27;
+const DONE_NAMES: [&str; 28] = [
     "raise dead",
     "runes",
     "sappers blown up",
@@ -219,7 +228,14 @@ const DONE_NAMES: [&str; 25] = [
     "area spells on gold carriers or halls by hidden or armoured casters",
     "tiles around gold mines kept clear",
     "tiles around gold mines given back",
+    "building sites refused beside a town hall",
+    "building sites refused on a lane to a gold mine",
+    "building sites refused on a lane to the trees",
 ];
+
+/// What `SiteCheck` answers for a site this plugin refuses: "something is in the way", one of the
+/// game's own answers. 0 is "allowed".
+const SITE_IN_THE_WAY: i32 = 2;
 
 /// In a tile's flags: a computer wants to build here, so its site search skips the tile. The
 /// player's own placement does not look at it.
@@ -887,6 +903,29 @@ impl Game {
         }
     }
 
+    /// Whether a computer's worker should not put a building of `kind` at `x`,`y`, where the game's
+    /// own check allows it. Counted by rule; each try is not logged, as the site search makes many.
+    fn site_refused(&self, worker: *const u8, x: i32, y: i32, kind: u8) -> bool {
+        let (owner, who) = unsafe { (byte(worker, UNIT_OWNER), byte(worker, UNIT_KIND)) };
+        if !self.is_computer(owner) || !model::WORKERS.contains(&who) {
+            return false;
+        }
+        let size = unsafe { self.footprint.add(usize::from(kind) * 2) };
+        let (w, h) = unsafe { (i32::from(size.read()).clamp(1, 8), i32::from(size.add(1).read()).clamp(1, 8)) };
+        let units = self.snapshot();
+        let site = Unit { x, y, w, h, kind, type_flags: model::BUILDING, ..unsafe { self.unit(worker) } };
+        let why = model::site_refused(&units, owner, &site);
+        if let Some(why) = why {
+            let what = match why {
+                model::Refused::HallDoor => SITE_HALL_DOOR,
+                model::Refused::MineLane => SITE_MINE_LANE,
+                model::Refused::WoodLane => SITE_WOOD_LANE,
+            };
+            DONE[what].fetch_add(1, Ordering::Relaxed);
+        }
+        why.is_some()
+    }
+
     fn sappers(&self) {
         let (base, n) = self.array();
         let waiting = |i: usize| unsafe {
@@ -1198,6 +1237,23 @@ fn save_notes() {
     }
 }
 
+/// The game's check of a building site, for the player's placement and the computer's site search
+/// alike: 0 when the building may go there. Only a "yes" for a computer's worker is ever turned into a "no".
+unsafe extern "C" fn site_detour(unit: *mut u8, x: i32, y: i32, kind: i32) -> i32 {
+    let original = ORIGINAL_SITE.load(Ordering::Acquire);
+    if original == 0 {
+        return SITE_IN_THE_WAY;
+    }
+    let original: SiteFn = unsafe { core::mem::transmute(original) };
+    let answer = unsafe { original(unit, x, y, kind) };
+    // The game reads only the low half of each place, signed.
+    let (x, y) = (i32::from(x as i16), i32::from(y as i16));
+    if answer == 0 && !unit.is_null() && x >= 0 && y >= 0 && acting(|g| g.site_refused(unit, x, y, kind as u8)) {
+        return SITE_IN_THE_WAY;
+    }
+    answer
+}
+
 unsafe extern "C" fn step_detour() {
     acting(|g| {
         progress(unsafe { g.cycle.read() });
@@ -1291,6 +1347,10 @@ unsafe extern "C" fn on_load(host: *const W2rHost) -> W2rStatus {
         remove_hooks();
         log(W2R_LOG_ERROR, &format!("{e}; the computer plays as it always does"));
         return W2R_E_STATE;
+    }
+    // Without it the computer picks its building sites as the game always does.
+    if let Err(e) = install_hook("SiteCheck", site_detour as *mut c_void, &ORIGINAL_SITE) {
+        log(W2R_LOG_WARN, &format!("{e}; computers pick their building sites as the game does"));
     }
     if let Err(e) = install_hook("PresentFrame", frame_detour as *mut c_void, &ORIGINAL_FRAME) {
         lobby_works = false;
