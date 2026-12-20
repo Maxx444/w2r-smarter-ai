@@ -110,7 +110,7 @@ reporting a problem.
 
 - `game.read`: looks up the game's units, players, spells and map by the loader's names.
 - `hooks.raw`: hooks on `AiCast`, `UnitsUpdate`, `AiLaunchGroup`, `PlaceTrainedUnit`, `AiChoosePost`,
-  `AiPassB`, `UnitCreate` and `PresentFrame`, all named by the loader.
+  `AiPassB`, `UnitCreate`, `SiteCheck` and `PresentFrame`, all named by the loader.
 - `net.send`: the lobby check described under "Where it is on". Nothing else is sent.
 
 It changes what computer players do, but only while it is on, so `affects_simulation` is false: the loader counts it in the lobby's plugin check (the fingerprint) only while the Smarter AI extension is on, as it does Classic Balance and Waypoint Assist for their modes.
