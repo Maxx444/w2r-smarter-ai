@@ -120,6 +120,112 @@ const MINE_HALL_REACH: i32 = 9;
 /// How many tiles around such a mine are kept clear.
 const MINE_CLEAR: i32 = 3;
 
+/// A worker's order to gather gold or lumber, and where it goes for it.
+pub const ORDER_HARVEST: u8 = 0x17;
+/// Elven and troll lumber mills.
+pub const LUMBER_MILLS: [u8; 2] = [0x4c, 0x4d];
+/// Oil platforms, which have a site search of their own.
+const OIL_PLATFORMS: [u8; 2] = [0x56, 0x57];
+/// A lane is kept between a town hall and each gold mine this near it.
+const MINE_LANE_REACH: i32 = 12;
+/// And between a town hall or lumber mill and the trees its side cuts this near it.
+const WOOD_LANE_REACH: i32 = 20;
+/// Lanes are this many tiles wide, half of it doubled: a tile whose centre is within 1.5 tiles of
+/// the line between the two centres is on the lane.
+const LANE_HALF_WIDTH_X2: i64 = 3;
+
+/// Why a site is refused, in the order the rules are tried.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// Next to a town hall of its side: a one-tile ring is kept free around halls.
+    HallDoor,
+    /// On the lane between a town hall and a gold mine.
+    MineLane,
+    /// On the lane between a town hall or lumber mill and the trees its side cuts.
+    WoodLane,
+}
+
+/// Squared distance, in half tiles, from `p` to the segment `a`-`b`, compared with `r`: whether it is
+/// at most `r` half tiles. All in whole numbers, so every machine decides the same.
+fn near_segment(p: (i64, i64), a: (i64, i64), b: (i64, i64), r: i64) -> bool {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let (px, py) = (p.0 - a.0, p.1 - a.1);
+    let len2 = dx * dx + dy * dy;
+    let dot = px * dx + py * dy;
+    if len2 == 0 || dot <= 0 {
+        return px * px + py * py <= r * r;
+    }
+    if dot >= len2 {
+        let (qx, qy) = (p.0 - b.0, p.1 - b.1);
+        return qx * qx + qy * qy <= r * r;
+    }
+    let cross = px * dy - py * dx;
+    cross * cross <= r * r * len2
+}
+
+/// A unit's centre in half tiles.
+fn centre2(u: &Unit) -> (i64, i64) {
+    (i64::from(2 * u.x + u.w), i64::from(2 * u.y + u.h))
+}
+
+/// Whether any tile of `site` lies on the lane from `a` to `b` (both in half tiles).
+fn on_lane(site: &Unit, a: (i64, i64), b: (i64, i64)) -> bool {
+    (site.y..site.y + site.h)
+        .any(|y| (site.x..site.x + site.w).any(|x| near_segment((i64::from(2 * x + 1), i64::from(2 * y + 1)), a, b, LANE_HALF_WIDTH_X2)))
+}
+
+fn own_hall(u: &Unit, owner: u8) -> bool {
+    u.alive() && u.owner == owner && (HALLS.contains(&u.kind) || BIG_HALLS.contains(&u.kind))
+}
+
+/// Where the workers of `owner` are cutting trees: the tiles their gather orders point at, when that
+/// is not a gold mine.
+fn trees_in_use(units: &[Unit], owner: u8) -> Vec<(i32, i32)> {
+    let mine_at = |x: i32, y: i32| {
+        units.iter().any(|m| m.kind == GOLD_MINE && (m.x - 1..m.x + m.w + 1).contains(&x) && (m.y - 1..m.y + m.h + 1).contains(&y))
+    };
+    units
+        .iter()
+        .filter(|u| u.alive() && u.owner == owner && WORKERS.contains(&u.kind) && u.order == ORDER_HARVEST)
+        .map(|u| (u.order_x, u.order_y))
+        .filter(|&(x, y)| (x, y) != (0, 0) && !mine_at(x, y))
+        .collect()
+}
+
+/// Whether a computer's worker of `owner` should not put `site` (a building, its kind, place and
+/// size) where the game's own check allows it, and why. Town halls and oil platforms are left to the
+/// game. Only from the units, so every machine decides the same.
+pub fn site_refused(units: &[Unit], owner: u8, site: &Unit) -> Option<Refused> {
+    if HALLS.contains(&site.kind) || BIG_HALLS.contains(&site.kind) || OIL_PLATFORMS.contains(&site.kind) {
+        return None;
+    }
+    let halls: Vec<&Unit> = units.iter().filter(|u| own_hall(u, owner)).collect();
+    if halls.iter().any(|h| gap(h, site) <= 1) {
+        return Some(Refused::HallDoor);
+    }
+    for h in &halls {
+        for m in units.iter().filter(|m| m.alive() && m.kind == GOLD_MINE && gap(h, m) <= MINE_LANE_REACH) {
+            if on_lane(site, centre2(h), centre2(m)) {
+                return Some(Refused::MineLane);
+            }
+        }
+    }
+    let trees = trees_in_use(units, owner);
+    if trees.is_empty() {
+        return None;
+    }
+    let stores = units.iter().filter(|u| own_hall(u, owner) || (u.alive() && u.owner == owner && LUMBER_MILLS.contains(&u.kind)));
+    for b in stores {
+        let reach = |&(x, y): &(i32, i32)| gap(b, &Unit { x, y, w: 1, h: 1, ..*b });
+        // The nearest, the first of the workers' array when two are as near.
+        let Some(&tree) = trees.iter().filter(|t| reach(t) <= WOOD_LANE_REACH).min_by_key(|t| reach(t)) else { continue };
+        if on_lane(site, centre2(b), (i64::from(2 * tree.0 + 1), i64::from(2 * tree.1 + 1))) {
+            return Some(Refused::WoodLane);
+        }
+    }
+    None
+}
+
 /// Players 0 to 7; the rest are neutral, rescuable or the map's own.
 pub const PLAYERS: u8 = 8;
 
@@ -535,6 +641,31 @@ mod tests {
 
     fn building(owner: u8, x: i32, y: i32, size: i32) -> Unit {
         Unit { w: size, h: size, type_flags: BUILDING, ..unit(0x3a, owner, x, y) }
+    }
+
+    #[test]
+    fn sites_refused() {
+        let hall = Unit { w: 4, h: 4, type_flags: BUILDING, ..unit(HALLS[0], ME, 20, 20) };
+        let mine = Unit { w: 3, h: 3, type_flags: BUILDING, ..unit(GOLD_MINE, 15, 30, 20) };
+        let site = |x: i32, y: i32| Unit { w: 3, h: 3, type_flags: BUILDING, ..unit(0x3c, ME, x, y) };
+        let units = vec![hall, mine];
+        // Beside the hall, on the lane to the mine, and well away.
+        assert_eq!(site_refused(&units, ME, &site(17, 20)), Some(Refused::HallDoor));
+        assert_eq!(site_refused(&units, ME, &site(26, 21)), Some(Refused::MineLane));
+        assert_eq!(site_refused(&units, ME, &site(26, 26)), None);
+        assert_eq!(site_refused(&units, ME, &site(12, 12)), None);
+        // A hall of another player has no doors kept, and a town hall is left to the game.
+        assert_eq!(site_refused(&units, FOE, &site(17, 20)), None);
+        assert_eq!(site_refused(&units, ME, &Unit { kind: HALLS[1], ..site(17, 20) }), None);
+        // A worker cutting the trees to the north: the lane runs up from the hall.
+        let cutter = Unit { order: ORDER_HARVEST, order_x: 21, order_y: 8, ..unit(WORKERS[0], ME, 21, 9) };
+        let mut units = units;
+        units.push(cutter);
+        assert_eq!(site_refused(&units, ME, &site(20, 13)), Some(Refused::WoodLane));
+        assert_eq!(site_refused(&units, ME, &site(12, 12)), None);
+        // One sent to the mine is not cutting trees.
+        units[2] = Unit { order_x: 31, order_y: 21, ..cutter };
+        assert_eq!(site_refused(&units, ME, &site(20, 13)), None);
     }
 
     #[test]
