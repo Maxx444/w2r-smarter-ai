@@ -113,6 +113,13 @@ pub const GOAL_OIL_PATROL: u8 = 6;
 /// The flag at `+0x5f` with which the game leaves a unit out of its attacks.
 pub const STAYS_HOME: u8 = 2;
 
+/// A gold mine.
+pub const GOLD_MINE: u8 = 0x5c;
+/// A gold mine is kept clear when a town hall of a computer is within this many tiles of it.
+const MINE_HALL_REACH: i32 = 9;
+/// How many tiles around such a mine are kept clear.
+const MINE_CLEAR: i32 = 3;
+
 /// Players 0 to 7; the rest are neutral, rescuable or the map's own.
 pub const PLAYERS: u8 = 8;
 
@@ -410,6 +417,33 @@ pub fn joins_attack(units: &[Unit], at: usize, player: u8) -> bool {
             || ((MAGES.contains(&u.kind) || DEATH_KNIGHTS.contains(&u.kind)) && u.timer == 0 && u.mana >= JOIN_MANA))
 }
 
+/// The tiles a computer's site search should skip: up to 3 tiles around every gold mine that has a
+/// town hall of a computer within 9 tiles, without the mine's own tiles and those under other
+/// buildings, inside a map `side` tiles wide. In order, without repeats.
+pub fn mine_clear_tiles(units: &[Unit], side: i32, computer: impl Fn(u8) -> bool) -> Vec<(i32, i32)> {
+    let hall = |u: &Unit| u.alive() && (HALLS.contains(&u.kind) || BIG_HALLS.contains(&u.kind)) && computer(u.owner);
+    let mut tiles = Vec::new();
+    for mine in units.iter().filter(|u| u.alive() && u.kind == GOLD_MINE) {
+        if !units.iter().any(|h| hall(h) && gap(h, mine) <= MINE_HALL_REACH) {
+            continue;
+        }
+        for y in (mine.y - MINE_CLEAR).max(0)..(mine.y + mine.h + MINE_CLEAR).min(side) {
+            for x in (mine.x - MINE_CLEAR).max(0)..(mine.x + mine.w + MINE_CLEAR).min(side) {
+                tiles.push((x, y));
+            }
+        }
+    }
+    let under_building = |&(x, y): &(i32, i32)| {
+        units.iter().any(|u| {
+            u.alive() && (u.kind == GOLD_MINE || u.type_flags & BUILDING != 0) && (u.x..u.x + u.w).contains(&x) && (u.y..u.y + u.h).contains(&y)
+        })
+    };
+    tiles.sort_unstable_by_key(|&(x, y)| (y, x));
+    tiles.dedup();
+    tiles.retain(|t| !under_building(t));
+    tiles
+}
+
 /// A match with several human players that this machine played, for its recording.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Note {
@@ -501,6 +535,24 @@ mod tests {
 
     fn building(owner: u8, x: i32, y: i32, size: i32) -> Unit {
         Unit { w: size, h: size, type_flags: BUILDING, ..unit(0x3a, owner, x, y) }
+    }
+
+    #[test]
+    fn mines_kept_clear() {
+        let mine = Unit { w: 3, h: 3, type_flags: BUILDING, ..unit(GOLD_MINE, 15, 10, 10) };
+        let hall = Unit { w: 4, h: 4, type_flags: BUILDING, ..unit(HALLS[0], ME, 18, 10) };
+        let far_mine = Unit { x: 40, ..mine };
+        let computer = |p: u8| p == ME;
+        let tiles = mine_clear_tiles(&[mine, hall, far_mine], 64, computer);
+        // A 9 x 9 square without the mine's 3 x 3.
+        assert_eq!(tiles.len(), 81 - 9);
+        assert!(tiles.contains(&(7, 7)) && tiles.contains(&(15, 15)));
+        assert!(!tiles.contains(&(11, 11)) && !tiles.contains(&(16, 10)));
+        // Not for a hall of a human player, and nothing past the map's edge.
+        assert!(mine_clear_tiles(&[mine, hall], 64, |_| false).is_empty());
+        let corner = Unit { x: 1, y: 1, ..mine };
+        let hall = Unit { x: 6, y: 1, ..hall };
+        assert!(mine_clear_tiles(&[corner, hall], 64, computer).iter().all(|&(x, y)| x >= 0 && y >= 0));
     }
 
     #[test]
