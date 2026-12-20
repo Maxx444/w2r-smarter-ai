@@ -38,6 +38,26 @@ pub const SPELL_MAGE_AREA: u32 = 0x200;
 pub const SPELL_KNIGHT_AREA: u32 = 0x8_0000;
 pub const SPELL_RAISE_DEAD: u32 = 0x2000;
 pub const SPELL_RUNES: u32 = 0x4_0000;
+/// The new spells of 0.6.0: their learned bits and orders.
+pub const SPELL_COIL: u32 = 0x4000;
+pub const SPELL_WHIRLWIND: u32 = 0x8000;
+pub const SPELL_HASTE: u32 = 0x1_0000;
+pub const SPELL_ARMOUR: u32 = 0x2_0000;
+pub const ORDER_COIL: u8 = 0x33;
+pub const ORDER_WHIRLWIND: u8 = 0x34;
+pub const ORDER_HASTE: u8 = 0x35;
+pub const ORDER_ARMOUR: u8 = 0x36;
+
+/// Gryphon riders and dragons.
+pub const FLYERS: [u8; 2] = [0x2a, 0x2b];
+/// Peasants and peons.
+pub const WORKERS: [u8; 2] = [0x02, 0x03];
+/// Keeps, strongholds, castles and fortresses.
+pub const BIG_HALLS: [u8; 4] = [0x58, 0x59, 0x5a, 0x5b];
+/// Town halls and great halls.
+pub const HALLS: [u8; 2] = [0x4a, 0x4b];
+/// In a worker's `+0x75`: it carries something, and what it carries is gold.
+pub const CARRIES_GOLD: u8 = 0xa0;
 
 /// Unit type flags.
 pub const LAND: u32 = 0x1;
@@ -67,6 +87,13 @@ pub const HIDE_FIRST_MANA: u8 = 150;
 const HIDE_FIRST_REACH: i32 = 12;
 /// How far a computer's sapper goes after an enemy.
 pub const SAPPER_HUNT: i32 = 12;
+/// How far the new spells reach, in tiles.
+const FLYER_REACH: i32 = 18;
+const ARMOUR_REACH: i32 = 12;
+const HASTE_REACH: i32 = 16;
+const ECONOMY_REACH: i32 = 50;
+/// A death knight armours only casters of its side with this much mana.
+pub const ARMOUR_MANA: u8 = 150;
 /// How far the game looks around a caster for something to cast on.
 const SPELL_REACH: i32 = 15;
 /// How near its own side an area spell may land.
@@ -110,6 +137,14 @@ pub struct Unit {
     pub timer: u16,
     /// `+0x26`.
     pub mana: u8,
+    /// `+0x46`: how long unholy armour lasts; 0 without it.
+    pub armour: u16,
+    /// `+0x4a`: how long haste lasts; 0 without it.
+    pub haste: u16,
+    /// `+0x75`: a worker's load.
+    pub load: u8,
+    /// Whether it is walking or flying from tile to tile now (`+0x08`, its animation, is 3).
+    pub moving: bool,
     pub goal: u8,
     /// `+0x5f`.
     pub goal_flags: u8,
@@ -252,6 +287,56 @@ pub fn hunt_target(units: &[Unit], sapper: usize, stance: &[u8]) -> Option<usize
 pub fn chase_over(units: &[Unit], sapper: usize, target: Option<usize>) -> bool {
     let (Some(me), Some(t)) = (units.get(sapper), target.and_then(|t| units.get(t))) else { return false };
     me.alive() && SAPPERS.contains(&me.kind) && me.order == ORDER_DEMOLISH && !t.alive()
+}
+
+fn caster(u: &Unit) -> bool {
+    MAGES.contains(&u.kind) || DEATH_KNIGHTS.contains(&u.kind)
+}
+
+/// The flyer a mage should turn into a critter: the nearest enemy gryphon rider or dragon within 18
+/// tiles that no other mage is turning already.
+pub fn flyer_to_critter(units: &[Unit], mage: usize, stance: &[u8]) -> Option<usize> {
+    let me = units.get(mage)?;
+    nearest(units, mage, FLYER_REACH, |_, u| {
+        u.alive() && enemy(stance, me.owner, u.owner) && FLYERS.contains(&u.kind) && u.marks & CRITTER_TAKEN == 0
+    })
+}
+
+/// The flyer a death knight should cast death coil at: the nearest enemy gryphon rider or dragon
+/// within 18 tiles that is not moving.
+pub fn coil_target(units: &[Unit], knight: usize, stance: &[u8]) -> Option<usize> {
+    let me = units.get(knight)?;
+    nearest(units, knight, FLYER_REACH, |_, u| u.alive() && enemy(stance, me.owner, u.owner) && FLYERS.contains(&u.kind) && !u.moving)
+}
+
+/// The caster a death knight should put unholy armour on: the nearest other mage or death knight of
+/// its side within 12 tiles that is attacking, has 150 mana and no armour yet.
+pub fn armour_target(units: &[Unit], knight: usize, stance: &[u8]) -> Option<usize> {
+    let me = units.get(knight)?;
+    nearest(units, knight, ARMOUR_REACH, |_, u| {
+        u.alive() && friend(stance, me.owner, u.owner) && caster(u) && u.armour == 0 && u.mana >= ARMOUR_MANA && u.goal == GOAL_ATTACK
+    })
+}
+
+/// The caster a death knight should haste: the nearest other mage or death knight of its side within
+/// 16 tiles that has unholy armour and no haste yet.
+pub fn haste_target(units: &[Unit], knight: usize, stance: &[u8]) -> Option<usize> {
+    let me = units.get(knight)?;
+    nearest(units, knight, HASTE_REACH, |_, u| u.alive() && friend(stance, me.owner, u.owner) && caster(u) && u.armour != 0 && u.haste == 0)
+}
+
+/// Where a hidden or armoured caster should drop its area spell: the nearest enemy worker carrying
+/// gold within 50 tiles; with none, the nearest keep, stronghold, castle or fortress; with none of
+/// those, the nearest town or great hall. Never with its own side within 3 tiles of the target.
+pub fn economy_target(units: &[Unit], at: usize, stance: &[u8]) -> Option<usize> {
+    let me = units.get(at)?;
+    let clear = |i: usize, t: &Unit| {
+        !units.iter().enumerate().any(|(j, u)| j != i && u.alive() && friend(stance, me.owner, u.owner) && gap(t, u) <= AREA_CLEAR)
+    };
+    let foe = |u: &Unit| u.alive() && enemy(stance, me.owner, u.owner);
+    nearest(units, at, ECONOMY_REACH, |i, u| foe(u) && WORKERS.contains(&u.kind) && u.load & CARRIES_GOLD == CARRIES_GOLD && clear(i, u))
+        .or_else(|| nearest(units, at, ECONOMY_REACH, |i, u| foe(u) && BIG_HALLS.contains(&u.kind) && clear(i, u)))
+        .or_else(|| nearest(units, at, ECONOMY_REACH, |i, u| foe(u) && HALLS.contains(&u.kind) && clear(i, u)))
 }
 
 /// Whether no enemy is near a unit.
@@ -407,7 +492,7 @@ mod tests {
     }
 
     fn unit(kind: u8, owner: u8, x: i32, y: i32) -> Unit {
-        Unit { x, y, w: 1, h: 1, kind, owner, state: 0, marks: 0, order: 2, order_x: 0, order_y: 0, type_flags: LAND, timer: 0, mana: 0, goal: 1, goal_flags: 0 }
+        Unit { x, y, w: 1, h: 1, kind, owner, state: 0, marks: 0, order: 2, order_x: 0, order_y: 0, type_flags: LAND, timer: 0, mana: 0, armour: 0, haste: 0, load: 0, moving: false, goal: 1, goal_flags: 0 }
     }
 
     fn body(x: i32, y: i32) -> Unit {
@@ -625,6 +710,56 @@ mod tests {
         assert!(!chase_over(&[sapper, dead], 0, Some(7)));
         assert!(!chase_over(&[Unit { order: ORDER_DEMOLISH_AT, ..sapper }, dead], 0, Some(1)));
         assert!(!chase_over(&[Unit { kind: 1, ..sapper }, dead], 0, Some(1)));
+    }
+
+    #[test]
+    fn flyers_turned_and_coiled() {
+        let s = stance();
+        let mage = unit(0x0a, ME, 20, 20);
+        let gryphon = Unit { type_flags: AIR, ..unit(0x2a, FOE, 35, 20) };
+        assert_eq!(flyer_to_critter(&[mage, gryphon], 0, &s), Some(1));
+        assert_eq!(flyer_to_critter(&[mage, Unit { x: 39, ..gryphon }], 0, &s), None, "more than 18 tiles");
+        assert_eq!(flyer_to_critter(&[mage, Unit { marks: CRITTER_TAKEN, ..gryphon }], 0, &s), None);
+        assert_eq!(flyer_to_critter(&[mage, Unit { owner: PAL, ..gryphon }], 0, &s), None);
+        assert_eq!(flyer_to_critter(&[mage, unit(0, FOE, 25, 20)], 0, &s), None, "a grunt");
+        let knight = unit(0x0b, ME, 20, 20);
+        let dragon = Unit { kind: 0x2b, ..gryphon };
+        assert_eq!(coil_target(&[knight, dragon], 0, &s), Some(1));
+        assert_eq!(coil_target(&[knight, Unit { moving: true, ..dragon }], 0, &s), None);
+    }
+
+    #[test]
+    fn armour_then_haste() {
+        let s = stance();
+        let knight = unit(0x0b, ME, 20, 20);
+        let mage = Unit { goal: GOAL_ATTACK, mana: ARMOUR_MANA, ..unit(0x0a, ME, 25, 20) };
+        assert_eq!(armour_target(&[knight, mage], 0, &s), Some(1));
+        assert_eq!(armour_target(&[knight, Unit { mana: ARMOUR_MANA - 1, ..mage }], 0, &s), None);
+        assert_eq!(armour_target(&[knight, Unit { goal: 1, ..mage }], 0, &s), None);
+        assert_eq!(armour_target(&[knight, Unit { armour: 9, ..mage }], 0, &s), None, "armoured already");
+        assert_eq!(armour_target(&[knight, Unit { x: 34, ..mage }], 0, &s), None, "more than 12 tiles");
+        assert_eq!(armour_target(&[knight, Unit { owner: FOE, ..mage }], 0, &s), None);
+        assert_eq!(armour_target(&[Unit { goal: GOAL_ATTACK, mana: 255, ..knight }], 0, &s), None, "not itself");
+        let armoured = Unit { armour: 9, ..mage };
+        assert_eq!(haste_target(&[knight, armoured], 0, &s), Some(1));
+        assert_eq!(haste_target(&[knight, mage], 0, &s), None, "no armour");
+        assert_eq!(haste_target(&[knight, Unit { haste: 4, ..armoured }], 0, &s), None);
+        assert_eq!(haste_target(&[knight, Unit { x: 37, ..armoured }], 0, &s), None, "more than 16 tiles");
+    }
+
+    #[test]
+    fn economy_first() {
+        let s = stance();
+        let me = Unit { timer: 9, ..unit(0x0a, ME, 20, 20) };
+        let worker = Unit { load: CARRIES_GOLD, ..unit(2, FOE, 60, 20) };
+        let keep = Unit { kind: 0x58, ..building(FOE, 30, 20, 4) };
+        let hall = Unit { kind: 0x4a, ..building(FOE, 25, 25, 4) };
+        assert_eq!(economy_target(&[me, worker, keep, hall], 0, &s), Some(1), "a worker before any hall");
+        assert_eq!(economy_target(&[me, Unit { load: 0x20, ..worker }, keep, hall], 0, &s), Some(2), "it carries no gold");
+        assert_eq!(economy_target(&[me, hall], 0, &s), Some(1));
+        assert_eq!(economy_target(&[me, Unit { x: 71, ..worker }], 0, &s), None, "more than 50 tiles");
+        assert_eq!(economy_target(&[me, worker, unit(1, PAL, 61, 21)], 0, &s), None, "its own side beside it");
+        assert_eq!(economy_target(&[me, Unit { state: 8, ..worker }], 0, &s), None, "inside a building");
     }
 
     #[test]

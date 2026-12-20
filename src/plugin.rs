@@ -1,8 +1,10 @@
 //! The game-facing half (32-bit only). Hooks, all on functions the loader names:
 //!
 //! - `AiCast`, the computer's spell choice for one unit, called every 50 cycles. With no enemy near
-//!   there is none. An ogre-mage's runes, and a mage's area spell on workers, fireball and hiding of
-//!   other casters are tried before the game's own choice; raise dead and area spells on buildings
+//!   there is none. An ogre-mage's runes, a hidden or armoured caster's area spell on gold carriers
+//!   and halls, a mage's area spell on workers, a mage turning flyers into critters, a death knight's
+//!   death coil, haste and unholy armour, fireball and hiding of other casters are tried before the
+//!   game's own choice; raise dead and area spells on buildings
 //!   after it, when the game found nothing to cast. Orders are given as the game gives its own.
 //! - `UnitsUpdate`, the unit step of one cycle. After it, a computer's sapper that touches an enemy
 //!   is told to blow up; one on its way to a unit that has died stops; one with an enemy within 12
@@ -53,7 +55,13 @@ const UNIT_KIND: usize = 0x27;
 const UNIT_OWNER: usize = 0x2c;
 const UNIT_ORDER: usize = 0x2e;
 const UNIT_NEXT_ORDER: usize = 0x2f;
+/// The unit's animation; 3 while it walks or flies from tile to tile.
+const UNIT_ANIMATION: usize = 0x08;
+const ANIMATION_MOVING: u8 = 3;
 const UNIT_TIMER: usize = 0x44;
+const UNIT_ARMOUR: usize = 0x46;
+const UNIT_HASTE: usize = 0x4a;
+const UNIT_LOAD: usize = 0x75;
 const UNIT_MARKS: usize = 0x4c;
 /// Where a computer's unit is headed: x in the low half, y in the high.
 const UNIT_POST: usize = 0x58;
@@ -155,7 +163,7 @@ enum News {
 }
 
 /// What was done this match, for the log.
-static DONE: [AtomicU32; 18] = [const { AtomicU32::new(0) }; 18];
+static DONE: [AtomicU32; 23] = [const { AtomicU32::new(0) }; 23];
 const RAISED: usize = 0;
 const RUNED: usize = 1;
 const EXPLODED: usize = 2;
@@ -174,7 +182,12 @@ const MOVED_OVER: usize = 14;
 const SKELETONS_FULL: usize = 15;
 const HUNTED: usize = 16;
 const CHASE_OVER: usize = 17;
-const DONE_NAMES: [&str; 18] = [
+const FLYERS_TURNED: usize = 18;
+const COILS: usize = 19;
+const ARMOURED: usize = 20;
+const HASTED: usize = 21;
+const ECONOMY: usize = 22;
+const DONE_NAMES: [&str; 23] = [
     "raise dead",
     "runes",
     "sappers blown up",
@@ -193,6 +206,11 @@ const DONE_NAMES: [&str; 18] = [
     "raise dead held back at 10 skeletons",
     "sappers sent after an enemy",
     "sappers stopped, their target dead",
+    "flyers turned into critters",
+    "death coils at flyers",
+    "casters given unholy armour",
+    "casters hasted",
+    "area spells on gold carriers or halls by hidden or armoured casters",
 ];
 
 fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -297,7 +315,12 @@ impl Game {
                     | model::ORDER_KNIGHT_AREA
                     | model::ORDER_FIREBALL
                     | model::ORDER_DEMOLISH
-                    | model::ORDER_DEMOLISH_AT) => next,
+                    | model::ORDER_DEMOLISH_AT
+                    | model::ORDER_CRITTER
+                    | model::ORDER_COIL
+                    | model::ORDER_WHIRLWIND
+                    | model::ORDER_HASTE
+                    | model::ORDER_ARMOUR) => next,
                     _ => byte(p, UNIT_ORDER),
                 },
                 order_x: word(p, UNIT_ORDER_X).into(),
@@ -305,6 +328,10 @@ impl Game {
                 type_flags: self.type_flags.add(kind.into()).read(),
                 timer: word(p, UNIT_TIMER),
                 mana: byte(p, UNIT_MANA),
+                armour: word(p, UNIT_ARMOUR),
+                haste: word(p, UNIT_HASTE),
+                load: byte(p, UNIT_LOAD),
+                moving: byte(p, UNIT_ANIMATION) == ANIMATION_MOVING,
                 goal: byte(p, UNIT_GOAL),
                 goal_flags: byte(p, UNIT_GOAL_FLAGS),
             }
@@ -538,6 +565,101 @@ impl Game {
                 .is_some()
     }
 
+    /// A computer's caster that is hidden or wears unholy armour drops its area spell on enemy
+    /// workers carrying gold, or on halls; whether it is busy with that.
+    fn economy(&self, unit: *mut u8) -> bool {
+        let me = unsafe { self.unit(unit) };
+        if !me.alive() || !self.is_computer(me.owner) || (me.timer == 0 && me.armour == 0) {
+            return false;
+        }
+        let (order, spell) = if model::MAGES.contains(&me.kind) {
+            (model::ORDER_MAGE_AREA, model::SPELL_MAGE_AREA)
+        } else if model::DEATH_KNIGHTS.contains(&me.kind) {
+            if self.can_cast(unit, me.owner, model::SPELL_KNIGHT_AREA, model::ORDER_KNIGHT_AREA) || me.order == model::ORDER_KNIGHT_AREA {
+                (model::ORDER_KNIGHT_AREA, model::SPELL_KNIGHT_AREA)
+            } else {
+                (model::ORDER_WHIRLWIND, model::SPELL_WHIRLWIND)
+            }
+        } else {
+            return false;
+        };
+        if me.order == order {
+            return true;
+        }
+        if !self.can_cast(unit, me.owner, spell, order) {
+            return false;
+        }
+        let Some(i) = self.index_of(unit) else { return false };
+        let units = self.snapshot();
+        let Some(t) = model::economy_target(&units, i, self.stance()).map(|t| units[t]) else { return false };
+        if !unsafe { self.cast_at(unit, order, t.x, t.y, core::ptr::null_mut()) } {
+            return false;
+        }
+        self.note(ECONOMY, || {
+            format!("player {} caster {:#04x} at {},{} casts {order:#04x} on {:#04x} at {},{}", me.owner, me.kind, me.x, me.y, t.kind, t.x, t.y)
+        });
+        true
+    }
+
+    /// Casts `order` on the unit at `t` in `units`; whether the caster took the order.
+    fn cast_on(&self, unit: *mut u8, order: u8, units: &[Unit], t: usize, what: usize, verb: &str) -> bool {
+        let target = unsafe { self.array().0.add(t * UNIT_SIZE) };
+        if !unsafe { self.cast_at(unit, order, 0, 0, target) } {
+            return false;
+        }
+        let (me, t) = (unsafe { self.unit(unit) }, units[t]);
+        self.note(what, || format!("player {} caster {:#04x} at {},{} {verb} {:#04x} at {},{}", me.owner, me.kind, me.x, me.y, t.kind, t.x, t.y));
+        true
+    }
+
+    /// A mage that can be seen turns an enemy gryphon rider or dragon into a critter; whether it is
+    /// busy with that.
+    fn flyer_critter(&self, unit: *mut u8) -> bool {
+        let me = unsafe { self.unit(unit) };
+        if !model::MAGES.contains(&me.kind)
+            || !me.alive()
+            || !self.is_computer(me.owner)
+            || me.timer != 0
+            || me.armour != 0
+            || !self.can_cast(unit, me.owner, model::SPELL_CRITTER, model::ORDER_CRITTER)
+        {
+            return false;
+        }
+        let Some(i) = self.index_of(unit) else { return false };
+        let units = self.snapshot();
+        model::flyer_to_critter(&units, i, self.stance())
+            .is_some_and(|t| self.cast_on(unit, model::ORDER_CRITTER, &units, t, FLYERS_TURNED, "turns into a critter"))
+    }
+
+    /// A death knight that can be seen and wears no armour: death coil at a flyer standing still,
+    /// haste on an armoured caster, unholy armour on an attacking one; whether it is busy with one.
+    fn knight_spells(&self, unit: *mut u8) -> bool {
+        let me = unsafe { self.unit(unit) };
+        if !model::DEATH_KNIGHTS.contains(&me.kind) || !me.alive() || !self.is_computer(me.owner) || me.timer != 0 || me.armour != 0 {
+            return false;
+        }
+        if matches!(me.order, model::ORDER_COIL | model::ORDER_HASTE | model::ORDER_ARMOUR) {
+            return true;
+        }
+        let Some(i) = self.index_of(unit) else { return false };
+        let units = self.snapshot();
+        let stance = self.stance();
+        if self.can_cast(unit, me.owner, model::SPELL_COIL, model::ORDER_COIL)
+            && let Some(t) = model::coil_target(&units, i, stance).map(|t| units[t])
+            && unsafe { self.cast_at(unit, model::ORDER_COIL, t.x, t.y, core::ptr::null_mut()) }
+        {
+            self.note(COILS, || format!("player {} death knight at {},{} casts death coil at {:#04x} at {},{}", me.owner, me.x, me.y, t.kind, t.x, t.y));
+            return true;
+        }
+        if self.can_cast(unit, me.owner, model::SPELL_HASTE, model::ORDER_HASTE)
+            && model::haste_target(&units, i, stance).is_some_and(|t| self.cast_on(unit, model::ORDER_HASTE, &units, t, HASTED, "hastes"))
+        {
+            return true;
+        }
+        self.can_cast(unit, me.owner, model::SPELL_ARMOUR, model::ORDER_ARMOUR)
+            && model::armour_target(&units, i, stance).is_some_and(|t| self.cast_on(unit, model::ORDER_ARMOUR, &units, t, ARMOURED, "armours"))
+    }
+
     /// Whether a unit is a computer's mage that cannot be seen. It casts nothing but its area
     /// spell, on workers and halls, and otherwise keeps its mana.
     fn hidden_mage(&self, unit: *mut u8) -> bool {
@@ -758,13 +880,13 @@ unsafe extern "C" fn cast_detour(unit: *mut u8) -> i32 {
         if acting(|g| g.quiet(unit)) {
             return 0;
         }
-        if acting(|g| g.runes(unit) || g.area_on_workers(unit)) {
+        if acting(|g| g.runes(unit) || g.economy(unit) || g.area_on_workers(unit)) {
             return 1;
         }
         if acting(|g| g.hidden_mage(unit)) {
             return 0;
         }
-        if acting(|g| g.fireball(unit) || g.hide(unit)) {
+        if acting(|g| g.flyer_critter(unit) || g.knight_spells(unit) || g.fireball(unit) || g.hide(unit)) {
             return 1;
         }
     }

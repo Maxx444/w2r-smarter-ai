@@ -28,7 +28,7 @@ roaming, new units holding their place, skeletons on a free tile, and the fireba
 | A6 | **Unholy armour:** a death knight protects an attacking mage or death knight of its own with at least 150 mana within 12 tiles. | no |
 | A7 | **Haste:** a death knight hastes its own casters that already have unholy armour, within 16 tiles. | no |
 | A8 | **Death coil on flyers:** a death knight casts it at a gryphon rider or dragon that is not moving, within 18 tiles. | no |
-| A9 | **Protected casters attack the economy:** a mage or death knight with a shield or invisibility drops blizzard or death and decay (whirlwind if it has no death and decay) on enemy workers that carry nothing within 50 tiles. With none, it targets a keep, stronghold, castle or fortress, then a town or great hall. | hidden mages only, on workers and halls the game finds |
+| A9 | **Protected casters attack the economy:** a mage or death knight with a shield or invisibility drops blizzard or death and decay (whirlwind if it has no death and decay) on enemy workers carrying gold within 50 tiles. With none, it targets a keep, stronghold, castle or fortress, then a town or great hall. | hidden mages only, on workers and halls the game finds |
 | A10 | Every one of these needs the spell learned and the mana. When nothing new is cast, the game's own choice runs. | same |
 
 ### B. Attacks
