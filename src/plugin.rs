@@ -19,7 +19,9 @@
 //! - `UnitCreate`: a skeleton a computer raises on a taken tile appears on the nearest free one.
 //! - `SiteCheck`, the game's check of a building site. For a computer's worker, a site the game
 //!   allows is refused beside its town hall, on the lane from the hall to a gold mine within 12 tiles,
-//!   and on the lane from the hall or a lumber mill to the trees its workers cut. Town halls and oil
+//!   on the lane from the hall or a lumber mill to the trees its workers cut, between two buildings on
+//!   opposite sides, and where a flood fill of the 40 x 40 tiles around the hall shows it would cut a
+//!   mine or a building off from the hall or the open ground in two. Town halls and oil
 //!   platforms are left to the game. When it refuses every site, the computer tries again later.
 //! - `PresentFrame`, for the lobby's messages and the notes file. Without it the plugin still works,
 //!   but is off in Arcade games with several human players.
@@ -173,7 +175,7 @@ enum News {
 }
 
 /// What was done this match, for the log.
-static DONE: [AtomicU32; 28] = [const { AtomicU32::new(0) }; 28];
+static DONE: [AtomicU32; 30] = [const { AtomicU32::new(0) }; 30];
 const RAISED: usize = 0;
 const RUNED: usize = 1;
 const EXPLODED: usize = 2;
@@ -202,7 +204,9 @@ const MINE_TILES_FREED: usize = 24;
 const SITE_HALL_DOOR: usize = 25;
 const SITE_MINE_LANE: usize = 26;
 const SITE_WOOD_LANE: usize = 27;
-const DONE_NAMES: [&str; 28] = [
+const SITE_WALL: usize = 28;
+const SITE_SPLIT: usize = 29;
+const DONE_NAMES: [&str; 30] = [
     "raise dead",
     "runes",
     "sappers blown up",
@@ -231,7 +235,16 @@ const DONE_NAMES: [&str; 28] = [
     "building sites refused beside a town hall",
     "building sites refused on a lane to a gold mine",
     "building sites refused on a lane to the trees",
+    "building sites refused between two buildings",
+    "building sites refused that would cut the base in two",
 ];
+
+/// The units as the site check last saw them, with the cycle and the unit count then. The site search
+/// asks about many sites in one go, and a copy of every unit for each would be slow.
+static SITE_UNITS: Mutex<(u32, usize, Vec<Unit>)> = Mutex::new((0, 0, Vec::new()));
+
+/// In a tile's flags, what land units cannot walk over: rock and trees, water, a building, walls.
+const TILE_NO_WALKING: u16 = 0x80 | 0x40 | TILE_BUILDING | 0x4 | 0x8;
 
 /// What `SiteCheck` answers for a site this plugin refuses: "something is in the way", one of the
 /// game's own answers. 0 is "allowed".
@@ -912,14 +925,34 @@ impl Game {
         }
         let size = unsafe { self.footprint.add(usize::from(kind) * 2) };
         let (w, h) = unsafe { (i32::from(size.read()).clamp(1, 8), i32::from(size.add(1).read()).clamp(1, 8)) };
-        let units = self.snapshot();
+        let now = (unsafe { self.cycle.read() }, self.array().1);
+        let mut seen = locked(&SITE_UNITS);
+        if (seen.0, seen.1) != now || seen.2.is_empty() {
+            *seen = (now.0, now.1, self.snapshot());
+        }
+        let units = &seen.2;
         let site = Unit { x, y, w, h, kind, type_flags: model::BUILDING, ..unsafe { self.unit(worker) } };
-        let why = model::site_refused(&units, owner, &site);
+        let side = i32::from(unsafe { self.map_side.read() });
+        let grid = || {
+            let (gx, gy, gw, gh) = model::base_window(units, owner, &site, side)?;
+            let flags = unsafe { self.tile_flags?.read() };
+            if flags.is_null() || !(1..=1024).contains(&side) {
+                return None;
+            }
+            let open = (gy..gy + gh)
+                .flat_map(|ty| (gx..gx + gw).map(move |tx| (ty * side + tx) as usize))
+                .map(|i| unsafe { flags.add(i).read() } & TILE_NO_WALKING == 0)
+                .collect();
+            Some(model::Grid { x: gx, y: gy, w: gw, h: gh, open })
+        };
+        let why = model::site_refused(units, owner, &site, grid);
         if let Some(why) = why {
             let what = match why {
                 model::Refused::HallDoor => SITE_HALL_DOOR,
                 model::Refused::MineLane => SITE_MINE_LANE,
                 model::Refused::WoodLane => SITE_WOOD_LANE,
+                model::Refused::Wall => SITE_WALL,
+                model::Refused::Split => SITE_SPLIT,
             };
             DONE[what].fetch_add(1, Ordering::Relaxed);
         }
@@ -1401,6 +1434,7 @@ unsafe extern "C" fn on_event(event: *const W2rEvent) {
             locked(&LAID).clear();
             // A new map: its tiles carry no marks of ours.
             locked(&MARKED).clear();
+            *locked(&SITE_UNITS) = (0, 0, Vec::new());
             DECISION.store(UNDECIDED, Ordering::Release);
         }
         W2R_EVT_MATCH_END => {

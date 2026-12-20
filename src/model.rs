@@ -143,6 +143,132 @@ pub enum Refused {
     MineLane,
     /// On the lane between a town hall or lumber mill and the trees its side cuts.
     WoodLane,
+    /// Between two buildings on opposite sides, which makes a wall.
+    Wall,
+    /// It would cut the base in two: the hall, a mine or a building could no longer be reached.
+    Split,
+}
+
+/// Farms, which may touch one other farm.
+const FARMS: [u8; 2] = [0x3a, 0x3b];
+/// The base is looked at in a square this many tiles wide around its town hall.
+pub const WINDOW: i32 = 40;
+/// A piece of open ground this big or bigger counts as a part of the base.
+const PIECE: usize = 8;
+
+/// A square of the map: where it starts, how wide and high it is, and which tiles units can walk on,
+/// row by row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Grid {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub open: Vec<bool>,
+}
+
+impl Grid {
+    fn index(&self, x: i32, y: i32) -> Option<usize> {
+        ((self.x..self.x + self.w).contains(&x) && (self.y..self.y + self.h).contains(&y))
+            .then(|| ((y - self.y) * self.w + (x - self.x)) as usize)
+    }
+
+    /// The piece of open ground of each tile (0 for none), and each piece's size, with `closed`
+    /// tiles taken as built on. Diagonal steps count, as units take them.
+    fn pieces(&self, closed: &Unit) -> (Vec<u32>, Vec<usize>) {
+        let mut label = vec![0u32; self.open.len()];
+        let mut sizes = vec![0usize];
+        let shut = |x: i32, y: i32| (closed.x..closed.x + closed.w).contains(&x) && (closed.y..closed.y + closed.h).contains(&y);
+        let mut stack = Vec::new();
+        for start in 0..self.open.len() {
+            let (sx, sy) = (self.x + start as i32 % self.w, self.y + start as i32 / self.w);
+            if !self.open[start] || label[start] != 0 || shut(sx, sy) {
+                continue;
+            }
+            let id = sizes.len() as u32;
+            sizes.push(0);
+            label[start] = id;
+            stack.push((sx, sy));
+            while let Some((x, y)) = stack.pop() {
+                sizes[id as usize] += 1;
+                for (dx, dy) in [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)] {
+                    let (nx, ny) = (x + dx, y + dy);
+                    if let Some(i) = self.index(nx, ny).filter(|&i| self.open[i] && label[i] == 0 && !shut(nx, ny)) {
+                        label[i] = id;
+                        stack.push((nx, ny));
+                    }
+                }
+            }
+        }
+        (label, sizes)
+    }
+}
+
+/// The square of the base the site belongs to: around the town hall of `owner` nearest it, inside
+/// a map `side` tiles wide. None when there is no such hall or the site is not inside it.
+pub fn base_window(units: &[Unit], owner: u8, site: &Unit, side: i32) -> Option<(i32, i32, i32, i32)> {
+    let hall = units.iter().filter(|u| own_hall(u, owner)).min_by_key(|h| gap(h, site))?;
+    let (cx, cy) = (hall.x + hall.w / 2, hall.y + hall.h / 2);
+    let (x, y) = ((cx - WINDOW / 2).max(0), (cy - WINDOW / 2).max(0));
+    let (w, h) = ((cx + WINDOW / 2).min(side) - x, (cy + WINDOW / 2).min(side) - y);
+    let inside = site.x >= x && site.y >= y && site.x + site.w <= x + w && site.y + site.h <= y + h;
+    (w > 0 && h > 0 && inside).then_some((x, y, w, h))
+}
+
+/// Whether `site` would stand between buildings on two opposite sides (map units, any owner, gold
+/// mines too), which walls the way off. A farm may touch one other farm.
+pub fn makes_wall(units: &[Unit], site: &Unit) -> bool {
+    let solid = |u: &&Unit| u.alive() && (u.kind == GOLD_MINE || u.type_flags & BUILDING != 0);
+    let covers = |u: &Unit, x: i32, y: i32| (u.x..u.x + u.w).contains(&x) && (u.y..u.y + u.h).contains(&y);
+    let touching: Vec<&Unit> = units.iter().filter(solid).filter(|u| gap(u, site) == 1).collect();
+    let farms = touching.iter().filter(|u| FARMS.contains(&u.kind)).count();
+    let counts = |u: &&&Unit| !(FARMS.contains(&site.kind) && farms == 1 && FARMS.contains(&u.kind));
+    let side = |tiles: &mut dyn Iterator<Item = (i32, i32)>| {
+        let tiles: Vec<(i32, i32)> = tiles.collect();
+        touching.iter().filter(counts).any(|u| tiles.iter().any(|&(x, y)| covers(u, x, y)))
+    };
+    let (x0, x1, y0, y1) = (site.x, site.x + site.w, site.y, site.y + site.h);
+    let left = side(&mut (y0..y1).map(|y| (x0 - 1, y)));
+    let right = side(&mut (y0..y1).map(|y| (x1, y)));
+    let top = side(&mut (x0..x1).map(|x| (x, y0 - 1)));
+    let bottom = side(&mut (x0..x1).map(|x| (x, y1)));
+    (left && right) || (top && bottom)
+}
+
+/// Whether building on `site` would cut the base in `grid` in two: the town hall of `owner` nearest
+/// it, a gold mine or a building of `owner` that could reach that hall no longer can, or the open
+/// ground falls into more big pieces than before.
+pub fn splits_base(units: &[Unit], owner: u8, site: &Unit, grid: &Grid) -> bool {
+    let Some(hall) = units.iter().filter(|u| own_hall(u, owner)).min_by_key(|h| gap(h, site)) else { return false };
+    let none = Unit { w: 0, h: 0, ..*site };
+    let before = grid.pieces(&none);
+    let after = grid.pieces(site);
+    let doors = |u: &Unit, (label, _): &(Vec<u32>, Vec<usize>)| -> Vec<u32> {
+        let mut found = Vec::new();
+        for y in u.y - 1..=u.y + u.h {
+            for x in u.x - 1..=u.x + u.w {
+                if let Some(&l) = grid.index(x, y).map(|i| &label[i]).filter(|&&l| l != 0) {
+                    found.push(l);
+                }
+            }
+        }
+        found
+    };
+    let reaches = |u: &Unit, pieces: &(Vec<u32>, Vec<usize>)| {
+        let home = doors(hall, pieces);
+        doors(u, pieces).iter().any(|l| home.contains(l))
+    };
+    let inside = |u: &Unit| grid.index(u.x, u.y).is_some() && grid.index(u.x + u.w - 1, u.y + u.h - 1).is_some();
+    let keys = units.iter().filter(|u| {
+        u.alive() && !core::ptr::eq(*u, hall) && inside(u) && (u.kind == GOLD_MINE || (u.owner == owner && u.type_flags & BUILDING != 0))
+    });
+    for u in keys {
+        if reaches(u, &before) && !reaches(u, &after) {
+            return true;
+        }
+    }
+    let big = |(_, sizes): &(Vec<u32>, Vec<usize>)| sizes.iter().filter(|&&n| n >= PIECE).count();
+    big(&after) > big(&before)
 }
 
 /// Squared distance, in half tiles, from `p` to the segment `a`-`b`, compared with `r`: whether it is
@@ -195,7 +321,7 @@ fn trees_in_use(units: &[Unit], owner: u8) -> Vec<(i32, i32)> {
 /// Whether a computer's worker of `owner` should not put `site` (a building, its kind, place and
 /// size) where the game's own check allows it, and why. Town halls and oil platforms are left to the
 /// game. Only from the units, so every machine decides the same.
-pub fn site_refused(units: &[Unit], owner: u8, site: &Unit) -> Option<Refused> {
+pub fn site_refused(units: &[Unit], owner: u8, site: &Unit, grid: impl FnOnce() -> Option<Grid>) -> Option<Refused> {
     if HALLS.contains(&site.kind) || BIG_HALLS.contains(&site.kind) || OIL_PLATFORMS.contains(&site.kind) {
         return None;
     }
@@ -211,9 +337,6 @@ pub fn site_refused(units: &[Unit], owner: u8, site: &Unit) -> Option<Refused> {
         }
     }
     let trees = trees_in_use(units, owner);
-    if trees.is_empty() {
-        return None;
-    }
     let stores = units.iter().filter(|u| own_hall(u, owner) || (u.alive() && u.owner == owner && LUMBER_MILLS.contains(&u.kind)));
     for b in stores {
         let reach = |&(x, y): &(i32, i32)| gap(b, &Unit { x, y, w: 1, h: 1, ..*b });
@@ -222,6 +345,13 @@ pub fn site_refused(units: &[Unit], owner: u8, site: &Unit) -> Option<Refused> {
         if on_lane(site, centre2(b), (i64::from(2 * tree.0 + 1), i64::from(2 * tree.1 + 1))) {
             return Some(Refused::WoodLane);
         }
+    }
+    if makes_wall(units, site) {
+        return Some(Refused::Wall);
+    }
+    // The dearest last, and only for sites every other rule allows.
+    if grid().is_some_and(|g| splits_base(units, owner, site, &g)) {
+        return Some(Refused::Split);
     }
     None
 }
@@ -650,22 +780,59 @@ mod tests {
         let site = |x: i32, y: i32| Unit { w: 3, h: 3, type_flags: BUILDING, ..unit(0x3c, ME, x, y) };
         let units = vec![hall, mine];
         // Beside the hall, on the lane to the mine, and well away.
-        assert_eq!(site_refused(&units, ME, &site(17, 20)), Some(Refused::HallDoor));
-        assert_eq!(site_refused(&units, ME, &site(26, 21)), Some(Refused::MineLane));
-        assert_eq!(site_refused(&units, ME, &site(26, 26)), None);
-        assert_eq!(site_refused(&units, ME, &site(12, 12)), None);
+        assert_eq!(site_refused(&units, ME, &site(17, 20), || None), Some(Refused::HallDoor));
+        assert_eq!(site_refused(&units, ME, &site(26, 21), || None), Some(Refused::MineLane));
+        assert_eq!(site_refused(&units, ME, &site(26, 26), || None), None);
+        assert_eq!(site_refused(&units, ME, &site(12, 12), || None), None);
         // A hall of another player has no doors kept, and a town hall is left to the game.
-        assert_eq!(site_refused(&units, FOE, &site(17, 20)), None);
-        assert_eq!(site_refused(&units, ME, &Unit { kind: HALLS[1], ..site(17, 20) }), None);
+        assert_eq!(site_refused(&units, FOE, &site(17, 20), || None), None);
+        assert_eq!(site_refused(&units, ME, &Unit { kind: HALLS[1], ..site(17, 20) }, || None), None);
         // A worker cutting the trees to the north: the lane runs up from the hall.
         let cutter = Unit { order: ORDER_HARVEST, order_x: 21, order_y: 8, ..unit(WORKERS[0], ME, 21, 9) };
         let mut units = units;
         units.push(cutter);
-        assert_eq!(site_refused(&units, ME, &site(20, 13)), Some(Refused::WoodLane));
-        assert_eq!(site_refused(&units, ME, &site(12, 12)), None);
+        assert_eq!(site_refused(&units, ME, &site(20, 13), || None), Some(Refused::WoodLane));
+        assert_eq!(site_refused(&units, ME, &site(12, 12), || None), None);
         // One sent to the mine is not cutting trees.
         units[2] = Unit { order_x: 31, order_y: 21, ..cutter };
-        assert_eq!(site_refused(&units, ME, &site(20, 13)), None);
+        assert_eq!(site_refused(&units, ME, &site(20, 13), || None), None);
+    }
+
+    #[test]
+    fn walls_refused() {
+        let b = |kind: u8, x: i32, y: i32, size: i32| Unit { w: size, h: size, type_flags: BUILDING, ..unit(kind, ME, x, y) };
+        let site = b(0x3c, 10, 10, 3);
+        // One building beside it is fine; one on each of two opposite sides is a wall.
+        assert!(!makes_wall(&[b(0x3c, 7, 10, 3)], &site));
+        assert!(makes_wall(&[b(0x3c, 7, 10, 3), b(0x3c, 13, 11, 3)], &site));
+        assert!(makes_wall(&[b(0x3c, 10, 7, 3), b(0x3c, 11, 13, 2)], &site));
+        // Beside each other on two sides that meet at a corner is not.
+        assert!(!makes_wall(&[b(0x3c, 7, 10, 3), b(0x3c, 10, 13, 3)], &site));
+        // A farm may touch one farm, not two buildings across it.
+        let farm = b(0x3a, 10, 10, 2);
+        assert!(!makes_wall(&[b(0x3a, 8, 10, 2), b(0x3c, 12, 10, 3)], &farm));
+        assert!(makes_wall(&[b(0x3a, 8, 10, 2), b(0x3a, 12, 10, 2)], &farm));
+    }
+
+    #[test]
+    fn base_not_split() {
+        // A corridor two tiles high, x 0 to 29, rock above and below; the hall at its west end and
+        // a gold mine at its east end, both in the corridor's open ground.
+        let (w, h) = (30, 6);
+        let open = (0..w * h).map(|i| (2..4).contains(&(i / w))).collect();
+        let grid = Grid { x: 0, y: 0, w, h, open };
+        let hall = Unit { w: 2, h: 2, type_flags: BUILDING, ..unit(HALLS[0], ME, 0, 2) };
+        let mine = Unit { w: 2, h: 2, type_flags: BUILDING, ..unit(GOLD_MINE, 15, 28, 2) };
+        let units = [hall, mine];
+        let farm = |x: i32, y: i32| Unit { w: 2, h: 2, type_flags: BUILDING, ..unit(0x3a, ME, x, y) };
+        assert!(splits_base(&units, ME, &farm(14, 2), &grid));
+        // In an open field nothing is cut off.
+        let field = Grid { open: vec![true; (w * h) as usize], ..grid.clone() };
+        assert!(!splits_base(&units, ME, &farm(14, 2), &field));
+        // The window is around the nearest hall and holds the site.
+        assert_eq!(base_window(&units, ME, &farm(14, 2), 64), Some((0, 0, 21, 23)));
+        assert_eq!(base_window(&units, ME, &farm(40, 2), 64), None);
+        assert_eq!(base_window(&units, FOE, &farm(14, 2), 64), None);
     }
 
     #[test]
