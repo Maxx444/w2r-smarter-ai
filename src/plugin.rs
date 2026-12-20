@@ -1255,6 +1255,10 @@ unsafe extern "C" fn site_detour(unit: *mut u8, x: i32, y: i32, kind: i32) -> i3
 }
 
 unsafe extern "C" fn step_detour() {
+    acting(|g| {
+        progress(unsafe { g.cycle.read() });
+        true
+    });
     let original = ORIGINAL_STEP.load(Ordering::Acquire);
     if original != 0 {
         let original: StepFn = unsafe { core::mem::transmute(original) };
@@ -1361,6 +1365,26 @@ unsafe extern "C" fn on_load(host: *const W2rHost) -> W2rStatus {
     W2R_OK
 }
 
+/// A line in the log about every two minutes of game time while the plugin acts, so a match that
+/// is left or closed without a result still shows what it did.
+const PROGRESS_EVERY: u32 = 6000;
+static LAST_PROGRESS: AtomicU32 = AtomicU32::new(0);
+
+fn progress(cycle: u32) {
+    if cycle == 0 || cycle % PROGRESS_EVERY != 0 || LAST_PROGRESS.swap(cycle, Ordering::Relaxed) == cycle {
+        return;
+    }
+    let parts: Vec<String> = DONE
+        .iter()
+        .zip(DONE_NAMES)
+        .map(|(n, what)| (n.load(Ordering::Relaxed), what))
+        .filter(|&(n, _)| n != 0)
+        .map(|(n, what)| format!("{n} {what}"))
+        .collect();
+    let done = if parts.is_empty() { "nothing yet".to_string() } else { parts.join(", ") };
+    log(W2R_LOG_INFO, &format!("match so far at cycle {cycle}: {done}"));
+}
+
 /// Ends the match's count, with a line when the plugin acted in it.
 fn summary() {
     let counts = DONE.each_ref().map(|n| n.swap(0, Ordering::Relaxed));
@@ -1401,6 +1425,7 @@ unsafe extern "C" fn on_event(event: *const W2rEvent) {
             locked(&LAID).clear();
             // A new map: its tiles carry no marks of ours.
             locked(&MARKED).clear();
+            LAST_PROGRESS.store(0, Ordering::Relaxed);
             DECISION.store(UNDECIDED, Ordering::Release);
         }
         W2R_EVT_MATCH_END => {

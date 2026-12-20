@@ -14,7 +14,7 @@ source = "git+https://github.com/hastinbe/w2r-sdk?rev=fc3f64d976999d15df94566878
 
 [[package]]
 name = "w2r-smarter-ai"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "w2r-abi",
  "w2r-formats",
