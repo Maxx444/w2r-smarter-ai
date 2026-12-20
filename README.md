@@ -1,7 +1,7 @@
-# Smarter AI 0.5.0 (EXPERIMENTAL)
+# Smarter AI 0.6.0 (EXPERIMENTAL)
 
 > **EXPERIMENTAL.** 0.4.2 has been tried in the game and works, but it has had little testing. The rules
-> new in 0.5.0 (marked *new*) have not been tried in the game yet. Expect rough edges, and do not rely on
+> new in 0.5.0 and 0.6.0 (marked *new*) have not been tried in the game yet. Expect rough edges, and do not rely on
 > it in games you care about.
 
 A W2R Mod Loader plugin that makes Warcraft II's computer players use their casters,
@@ -27,6 +27,15 @@ mod loader by Maxx444. The code here is new, written for Remastered and the load
   into a critter or to throw a fireball at. *New:* first an attacking one with 150 mana within 12 tiles.
   The game only does this for a mage that is attacking. A hidden mage
   casts nothing but its area spell, on workers and town halls.
+- *New in 0.6.0:* **Mages turn enemy gryphon riders and dragons into critters** within 18 tiles.
+- *New in 0.6.0:* **Death knights** cast **death coil** (order 0x33) at an enemy gryphon rider or dragon
+  that stands still within 18 tiles, **haste** (0x35) a caster of their side that wears unholy armour
+  within 16 tiles, and put **unholy armour** (0x36) on an attacking caster of their side with 150 mana
+  within 12 tiles, in that order.
+- *New in 0.6.0:* **Hidden or armoured casters go for the economy:** they drop their area spell (mages
+  blizzard; death knights death and decay, or whirlwind (0x34) without it) on the nearest enemy worker
+  carrying gold within 50 tiles; with none, on a keep, stronghold, castle or fortress; then on a town or
+  great hall. Never with their own side within 3 tiles of the target.
 - **Mages use their area spell** (order 0x2f) as soon as they have the mana for it; the game waits
   for three times as much. On buildings they, and death knights with theirs (0x38), no longer hold
   back when their own side is near.
@@ -67,7 +76,7 @@ or it stays off for everyone.
 | A recording of an Arcade game with the extension | as it was in the game, see below |
 | Any other recording | off |
 
-The extension (`smarter-ai-0.5.0.w2rx`) is only the switch. It cannot work without the plugin, and
+The extension (`smarter-ai-0.6.0.w2rx`) is only the switch. It cannot work without the plugin, and
 says so in its manifest.
 
 **How the lobby is checked.** Every plugin tells the lobby's host a fingerprint of its own DLL, and
