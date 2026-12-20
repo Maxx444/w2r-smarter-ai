@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "w2r-smarter-ai",
   "name": "Smarter AI",
-  "version": "0.8.1",
+  "version": "0.9.1",
   "author": "Ed Gorod (ported by Maxx444)",
   "description": "EXPERIMENTAL. Computer players use their spells and sappers better. On in single player, and in Arcade games with the Smarter AI extension when every player has the same version. Ported from Mistral's AI fix for War2Combat.",
   "entry": "w2r_smarter_ai.dll",
